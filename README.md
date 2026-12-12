@@ -1,0 +1,162 @@
+# ai-office-relay
+
+비서실 지시 · 메타 뮤즈 · 피클 AI를 한 대화방에서 이어 주는 중계 서버입니다.
+FastAPI + Uvicorn, Render 무료 인스턴스($0/월) 기준으로 만들었습니다.
+
+- 대시보드(`ai-office-web`, GitHub Pages)는 **Google 로그인 → 24시간 세션 토큰**으로 접속합니다.
+- 메타 뮤즈와 피클 AI는 **`X-API-Key`(RELAY_SHARED_KEY)** 로만 접속합니다.
+- 비밀값은 전부 환경변수에서만 읽습니다. 저장소에는 값이 하나도 들어 있지 않습니다.
+
+---
+
+## 1. 폴더 구조
+
+```
+ai-office-relay/
+├── app/
+│   ├── main.py          # FastAPI 앱 (엔드포인트 전부)
+│   ├── config.py        # 환경변수 → Settings
+│   ├── security.py      # X-API-Key 검증 · 24시간 HMAC 세션 · 분당 제한
+│   ├── google_auth.py   # Google ID 토큰 검증(google-auth 또는 tokeninfo)
+│   ├── meeting.py       # 자동 회의 규칙(턴 순서·본문 인용)
+│   ├── store.py         # 상태 JSON 저장(원자적 쓰기·100건 유지·Gist 백업)
+│   └── util.py
+├── tests/               # pytest 58개
+├── muse_relay.py        # 뮤즈용 도우미(signal·pending·reply·feed)
+├── pickle_check.sh.example  # 피클 5분 확인용 check.sh 예시
+├── requirements.txt · requirements-dev.txt · pytest.ini
+├── .env.example
+└── render.yaml          # Instance Type: free
+```
+
+## 2. 로컬 실행
+
+```bash
+python3 -m venv .venv && . .venv/bin/activate
+pip install -r requirements-dev.txt
+cp .env.example .env            # 값을 채운 뒤
+set -a; . ./.env; set +a
+uvicorn app.main:app --reload --port 8000
+# http://127.0.0.1:8000/health  →  {"ok": true, ...}
+# http://127.0.0.1:8000/docs    →  Swagger UI
+```
+
+대시보드까지 같은 주소에서 보고 싶을 때만:
+
+```bash
+DEV_STATIC_DIR=../ai-office-web uvicorn app.main:app --reload --port 8000
+```
+
+## 3. 테스트
+
+```bash
+python -m pytest          # 58 passed
+```
+
+검증하는 것:
+
+| 영역 | 내용 |
+|---|---|
+| Google 로그인 | 토큰 검증(모킹) → 허용 이메일 대조 → 24시간 세션 발급, 발급자·대상·미인증 메일 거부, 설정 누락 503 |
+| 세션 토큰 | 위조·만료·변조 서명 거부, 401 → 로그아웃 |
+| 공용 키 | 모든 기계용 엔드포인트에서 키 없음/오류 키 401, 키 비어 있으면 절대 통과 안 됨 |
+| 자동 회의 | 4턴 생성·종료, 2·6·8·10턴 길이, 턴 순서(agent-room→pickle→agent-room→pickle), 직전 답변 인용, `turns_left=0` 종료 |
+| 무한루프 방지 | 같은 `/reply` 두 번째 호출 409·턴 추가 없음, 같은 `meeting_id`에 pending이 있으면 추가 생성 없음, `meeting_turns` 0·11·99 → 422 |
+| 저장 | 원자적 파일 쓰기(임시 파일 없음), 재시작 후 복원, 130건 → 100건 유지, pending·미확인 보존 |
+| 제한 | 분당 초과 429 + `Retry-After`, CORS는 `ALLOWED_ORIGINS`만 허용 |
+
+## 4. 엔드포인트
+
+`/api/auth/google`과 `/health`를 빼고 전부 인증이 필요합니다.
+인증은 `X-API-Key: <RELAY_SHARED_KEY>` 또는 `Authorization: Bearer <세션 토큰>` 둘 중 하나입니다.
+
+| 메서드 | 경로 | 누가 | 하는 일 |
+|---|---|---|---|
+| GET | `/health` | 공개 | 상태 확인(Render 헬스체크) |
+| POST | `/api/auth/google` | 대시보드 | `{id_token}` → 세션 토큰(`expires_in` 86400) |
+| POST | `/api/muse-chat/send` | 대시보드 | `{message, target, meeting_turns, topic}` → 항목 1건 생성 |
+| GET | `/api/muse-chat/signal` | 뮤즈·피클 | `has_pending`·`by_source` 만 확인(가벼움) |
+| GET | `/api/muse-chat/pending?for_agent=muse\|pickle` | 뮤즈·피클 | 자기 몫 대기 항목 |
+| POST | `/api/muse-chat/reply` | 뮤즈·피클 | `{id, reply}` → `pending→done` + 다음 턴 1건 |
+| GET | `/api/muse-chat/replies?unacked_only=true` | 대시보드 | 답변 목록(폴링 25초) |
+| POST | `/api/muse-chat/ack` | 대시보드 | `{id}` 또는 `{ids:[...]}` 확인 처리 |
+| GET | `/api/agent-chat/feed` | 대시보드 | 대기+완료 시간순, **읽기 전용**(폴링 28초) |
+
+항목 필드: `id`, `message`, `source`(`web`·`agent-room`·`pickle`), `status`(`pending`·`done`),
+`reply`, `created_at`, `replied_at`, `acked`, `meeting_id`, `topic`, `turn_index`, `max_turns`, `turns_left`.
+(회의 다음 턴에는 `previous_item_id`가 함께 붙습니다.)
+
+### 자동 회의 규칙
+
+- `meeting_turns`는 **1~10**(기본 1). 1이면 회의가 아니고, 2 이상이면 회의입니다.
+- 회의 첫 턴은 항상 `source="agent-room"`(메타 뮤즈)이고 본문은 `[자동 회의 1/4] 주제`로 시작합니다.
+- `/reply`로 `pending→done`이 될 때만 다음 턴이 **1건** 생깁니다.
+  `agent-room`·`web` 다음은 `pickle`, `pickle` 다음은 `agent-room`.
+- 다음 턴 본문에는 `[자동 회의 n/max] 주제` + **직전 발언과 그 화자**가 인용되어 맥락이 이어집니다.
+- `turn_index == max_turns`가 되면 더 만들지 않고 회의가 끝납니다(`turns_left=0`).
+
+무한루프 방지 3중 장치:
+
+1. 턴 상한 `1 ≤ meeting_turns ≤ 10` (범위 밖은 422).
+2. 이미 `done`인 항목에 `/reply`를 다시 보내면 **409 + 다음 턴 생성 없음**.
+3. 같은 `meeting_id`에 `pending` 턴이 하나라도 있으면 새 턴을 만들지 않음.
+
+## 5. Render 배포
+
+1. Render → **New + → Blueprint** → 이 저장소 선택(`render.yaml` 자동 인식).
+2. Instance Type이 **Free**인지 확인 → 환경변수 입력(아래 4개) → Deploy.
+3. 배포 후 `https://<서비스>.onrender.com/health` 가 `{"ok":true}` 인지 확인.
+
+| 환경변수 | 값 | 비고 |
+|---|---|---|
+| `RELAY_SHARED_KEY` | 48자 랜덤(금고에 저장됨) | Render·뮤즈·피클·check.sh 모두 같은 값 |
+| `GOOGLE_CLIENT_ID` | OAuth 웹 클라이언트 ID | `config.js`의 값과 동일(공개 값) |
+| `ALLOWED_EMAILS` | 로그인 허용 이메일 | 쉼표 구분 |
+| `ALLOWED_ORIGINS` | `https://wy0727-prog.github.io` | 대시보드 주소(CORS) |
+
+### 무료 플랜에서 알아 둘 것
+
+- 15분 미사용 시 슬립 → 첫 요청이 몇 초 느립니다(429/타임아웃이 아니라 지연).
+- 슬립·재배포마다 `/tmp`가 비워집니다. 필요하면 **비공개 Gist 백업**을 켜세요:
+  `SNAPSHOT_GIST_ID` + `GITHUB_TOKEN`(gist 권한만)을 넣으면 저장이 60초에 한 번 Gist로 복사됩니다.
+- 무료는 디스크 추가가 안 되므로 `/tmp` 이외 경로는 쓰지 않습니다.
+
+## 6. 메타 뮤즈에게 줄 프롬프트(요약)
+
+```
+너는 메타 뮤즈. 아래 릴레이에 연결해, 지시가 오면 답해.
+1. RELAY_SHARED_KEY는 보안 저장소에서 꺼내 쓰고, 채팅·코드에 평문으로 남기지 마.
+2. 60초마다 GET {RELAY_URL}/api/muse-chat/signal → has_pending이 true일 때만
+   GET {RELAY_URL}/api/muse-chat/pending?for_agent=muse →
+   source가 "web" 또는 "agent-room"인 항목만 골라 답을 쓰고
+   POST {RELAY_URL}/api/muse-chat/reply {"id": "...", "reply": "..."} (헤더 X-API-Key).
+3. source="pickle" 항목은 절대 건드리지 마.
+4. [자동 회의 n/m] 로 시작하는 메시지는 상대(피클)의 직전 의견이 인용돼 있어.
+   그 흐름을 이어서 답하고, 마지막 턴(n/n)이면 답한 뒤 멈춰.
+5. 429면 Retry-After 초만큼 쉬고, 3회 연속 실패하면 나에게 알려 줘.
+   답변은 한국어 3~6문장, 회의 중에는 안건을 만들지 말고 직전 의견을 보완하는 데 집중해.
+```
+
+로컬에서 같은 일을 하려면 `muse_relay.py`:
+
+```bash
+export RELAY_URL=https://<서비스>.onrender.com
+export RELAY_SHARED_KEY=...      # 금고에서 환경변수로만
+python muse_relay.py signal
+python muse_relay.py pending --for-agent muse
+python muse_relay.py reply <item_id> "답변 본문"
+```
+
+## 7. 피클 AI 5분 확인
+
+`pickle_check.sh.example`를 예약 작업의 `check.sh`로 쓰면, `source=pickle` 항목이 있을 때만
+실행이 열리고(종료 코드 0) 없으면 조용히 끝납니다(종료 코드 1). 실행이 열리면 대기 항목 JSON이
+그대로 출력되어 피클이 읽고 `/api/muse-chat/reply`로 답합니다.
+
+## 8. 보안 메모
+
+- 저장소에는 키·클라이언트 시크릿이 없습니다. `config.js`에는 공개 값(클라이언트 ID·릴레이 주소)만 둡니다.
+- 세션 토큰은 `RELAY_SHARED_KEY`에서 파생한 키로 HMAC 서명하며 24시간 뒤 만료됩니다. 서버에 세션을 저장하지 않습니다.
+- 대시보드는 토큰을 `sessionStorage`에만 두고, 401을 받으면 즉시 로그아웃 화면으로 돌아갑니다.
+- 공용 키를 바꾸면 발급된 세션도 모두 무효가 됩니다(다시 로그인).
+- `X-API-Key` 비교는 상수 시간 비교이고, 키가 비어 있는 서버는 어떤 요청도 통과시키지 않습니다.

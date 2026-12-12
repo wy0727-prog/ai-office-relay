@@ -1,0 +1,33 @@
+services:
+  - type: web
+    name: ai-office-relay
+    runtime: python
+    plan: free
+    region: singapore
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.6
+      - key: RELAY_SHARED_KEY
+        sync: false
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: ALLOWED_EMAILS
+        sync: false
+      - key: ALLOWED_ORIGINS
+        value: https://wy0727-prog.github.io
+      - key: STATE_PATH
+        value: /tmp/ai_office_state.json
+      - key: SESSION_HOURS
+        value: "24"
+      - key: RATE_LIMIT_PER_MINUTE
+        value: "120"
+      - key: MAX_ITEMS
+        value: "100"
+      - key: SNAPSHOT_GIST_ID
+        sync: false
+      - key: GITHUB_TOKEN
+        sync: false

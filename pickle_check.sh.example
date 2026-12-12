@@ -1,0 +1,28 @@
+#!/bin/sh
+# ────────────────────────────────────────────────────────────────
+# 피클 AI 5분 확인용 check.sh 예시
+#
+# 예약 작업의 check.sh 로 쓰면, 피클 앞으로 온 항목(source=pickle)이
+# 있을 때만 종료 코드 0으로 끝나 실행이 열리고, 없으면 1로 조용히
+# 끝나 아무 일도 일어나지 않습니다(사용량 0).
+#
+# 필요한 환경변수: RELAY_URL, RELAY_SHARED_KEY
+# 종료 코드: 0 = 피클 대기 있음 · 1 = 없음 · 2 = 확인 실패(실행 열지 않음)
+# ────────────────────────────────────────────────────────────────
+set -eu
+
+: "${RELAY_URL:?RELAY_URL is required}"
+: "${RELAY_SHARED_KEY:?RELAY_SHARED_KEY is required}"
+
+signal=$(curl -fsS --max-time 20 \
+  -H "X-API-Key: ${RELAY_SHARED_KEY}" \
+  "${RELAY_URL%/}/api/muse-chat/signal") || exit 2
+
+pickle_count=$(printf '%s' "$signal" | python3 -c \
+  'import json,sys; print(int(json.load(sys.stdin)["by_source"].get("pickle", 0)))')
+
+[ "$pickle_count" -gt 0 ] || exit 1
+
+curl -fsS --max-time 20 \
+  -H "X-API-Key: ${RELAY_SHARED_KEY}" \
+  "${RELAY_URL%/}/api/muse-chat/pending?for_agent=pickle&limit=5"
