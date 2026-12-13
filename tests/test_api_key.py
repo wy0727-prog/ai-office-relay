@@ -35,7 +35,7 @@ def test_valid_api_key_opens_machine_endpoints(client, headers):
     body = response.json()
     assert body["has_pending"] is False
     assert body["pending_count"] == 0
-    assert set(body["by_source"]) == {"web", "agent-room", "pickle"}
+    assert set(body["by_source"]) == {"web", "agent-room", "pickle", "gemini"}
 
 
 def test_empty_shared_key_never_authenticates(client):

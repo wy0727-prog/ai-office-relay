@@ -46,6 +46,7 @@ def test_meeting_first_turn_is_agent_room(client, headers):
         "max_turns": 4,
         "turn_index": 1,
         "turns_left": 3,
+        "mode": "muse_pickle",
     }
 
 
@@ -191,7 +192,7 @@ def test_signal_counts_by_source(client, headers):
     body = client.get("/api/muse-chat/signal", headers=headers).json()
     assert body["has_pending"] is True
     assert body["pending_count"] == 2
-    assert body["by_source"] == {"web": 0, "agent-room": 1, "pickle": 1}
+    assert body["by_source"] == {"web": 0, "agent-room": 1, "pickle": 1, "gemini": 0}
 
 
 @pytest.mark.parametrize("message", ["", "   "])

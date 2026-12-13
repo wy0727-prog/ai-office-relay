@@ -33,6 +33,7 @@ ITEM_FIELDS = {
     "turn_index": 1,
     "max_turns": 1,
     "turns_left": 0,
+    "meeting_mode": None,
 }
 
 
@@ -109,6 +110,17 @@ class Store:
             out = out[-limit:]
         return out
 
+    def meeting_history(self, meeting_id: str, limit: int = 12) -> list[dict]:
+        """회의 한 건의 지난 턴(오래된 순). 제미나이 맥락으로 넘긴다."""
+        with self._lock:
+            out = [
+                dict(item)
+                for item in self._items
+                if item.get("meeting_id") == meeting_id
+            ]
+        out.sort(key=lambda item: (item["created_at"], int(item.get("turn_index") or 1)))
+        return out[-limit:] if limit else out
+
     # --------------------------------------------------------------- writes
     def create_send(
         self,
@@ -116,10 +128,15 @@ class Store:
         target: str = "muse",
         meeting_turns: int = 1,
         topic: str | None = None,
+        meeting_mode: str | None = None,
     ) -> dict:
         with self._lock:
             item = meeting.first_turn(
-                message=message, target=target, meeting_turns=meeting_turns, topic=topic
+                message=message,
+                target=target,
+                meeting_turns=meeting_turns,
+                topic=topic,
+                meeting_mode=meeting_mode,
             )
             self._items.append(item)
             self._save_locked()

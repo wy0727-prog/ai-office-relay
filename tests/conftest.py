@@ -23,12 +23,29 @@ os.environ.setdefault("RELAY_SHARED_KEY", TEST_KEY)
 os.environ.setdefault("GOOGLE_CLIENT_ID", TEST_CLIENT_ID)
 os.environ.setdefault("ALLOWED_EMAILS", ",".join(sorted(ALLOWED_EMAILS)))
 os.environ.setdefault("STATE_PATH", "/tmp/ai_office_state_test_module.json")
+# 테스트가 실제 Gemini API 를 부르지 않게 키를 비워 둔다(각 테스트가 mock 을 심는다).
+os.environ.setdefault("GEMINI_API_KEY", "")
 
 import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
+from app import gemini_client  # noqa: E402
 from app.config import Settings  # noqa: E402
 from app.main import create_app  # noqa: E402
+
+GEMINI_TEST_KEY = "gemini-test-key"
+
+
+class RealGeminiCallBlocked(BaseException):
+    """테스트 도중 실제 Gemini API 로 나가는 호출을 막는다."""
+
+
+@pytest.fixture(autouse=True)
+def _block_real_gemini(monkeypatch):
+    def _blocked(*args, **kwargs):
+        raise RealGeminiCallBlocked("테스트가 실제 Gemini API 를 부를 뻔했습니다")
+
+    monkeypatch.setattr(gemini_client, "generate_text", _blocked)
 
 
 @pytest.fixture

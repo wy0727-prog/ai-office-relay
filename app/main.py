@@ -17,17 +17,27 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Literal
 
-from fastapi import Depends, FastAPI, Query, Request
+from fastapi import BackgroundTasks, Depends, FastAPI, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-from . import google_auth
+from . import gemini_client, google_auth, meeting
 from .config import Settings
 from .security import RateLimiter, build_auth, make_session_token
 from .store import Store
 from .util import now_iso
+
+
+def _clip(text: str, limit: int = 400) -> str:
+    """맥락으로 넘길 발언을 짧게 줄인다(프롬프트가 길어져 느려지는 것 방지)."""
+    flat = " ".join(str(text or "").split())
+    return flat if len(flat) <= limit else flat[: limit - 1] + "…"
+
+
+def meeting_speaker(source: str | None) -> str:
+    return meeting.SPEAKER.get(source or "", "상대")
 
 
 class GoogleLoginRequest(BaseModel):
@@ -36,9 +46,12 @@ class GoogleLoginRequest(BaseModel):
 
 class SendRequest(BaseModel):
     message: str = Field(min_length=1, max_length=4000)
-    target: Literal["muse", "pickle"] = "muse"
+    target: Literal["muse", "pickle", "gemini"] = "muse"
     meeting_turns: int = Field(default=1, ge=1, le=10)
     topic: str | None = Field(default=None, max_length=500)
+    # 회의 참여 구성. API 기본값은 기존 동작(뮤즈+피클)을 유지하고,
+    # 웹 화면은 항상 명시로 보낸다(기본 선택 pickle_gemini).
+    meeting_mode: Literal["muse_pickle", "pickle_gemini", "all"] = "muse_pickle"
 
     @field_validator("message")
     @classmethod
@@ -89,8 +102,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app = FastAPI(
         title="AI Office Relay",
-        version="1.0.0",
-        description="비서실 지시 · 메타 뮤즈 · 피클 AI 자동 회의 중계 서버",
+        version="1.1.0",
+        description="비서실 지시 · 메타 뮤즈 · 피클 AI · 제미나이 자동 회의 중계 서버",
     )
     app.state.settings = settings
     app.state.store = store
@@ -133,6 +146,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "ok": True,
             "service": "ai-office-relay",
             "configured": settings.configured,
+            "gemini_configured": settings.gemini_configured,
+            "gemini_model": settings.gemini_model,
             "time": now_iso(),
         }
 
@@ -196,15 +211,71 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "expires_in": settings.session_hours * 3600,
         }
 
+    # -------------------------------------------------------- 제미나이 자동 응답
+    def _context_for(item: dict) -> str:
+        """제미나이에게 넘길 맥락 — 회의면 지난 턴 전부, 단건이면 최근 대화 몇 건."""
+        lines: list[str] = []
+        if item.get("meeting_id"):
+            for turn in store.meeting_history(item["meeting_id"], limit=12):
+                if turn["id"] == item["id"]:
+                    continue
+                said = (turn.get("reply") or "").strip()
+                if not said:
+                    continue
+                lines.append(
+                    f"[{turn.get('turn_index')}턴 · {meeting_speaker(turn.get('source'))}] "
+                    f"{_clip(said)}"
+                )
+            if item.get("topic"):
+                lines.insert(0, f"안건: {item['topic']}")
+        else:
+            recent = [
+                other
+                for other in store.feed(limit=8)
+                if other["id"] != item["id"] and (other.get("reply") or "").strip()
+            ][-4:]
+            for other in recent:
+                lines.append(
+                    f"[{meeting_speaker(other.get('source'))}] "
+                    f"{_clip(other.get('reply') or '')}"
+                )
+        return "\n".join(lines)
+
+    def _auto_answer_gemini(item_id: str) -> None:
+        """`source=gemini` 항목을 서버가 직접 답하고, 다음 턴도 제미나이면 이어서 답한다."""
+        try:
+            item = store.get(item_id)
+            if not item or item.get("status") == "done":
+                return
+            response = gemini_client.answer(
+                settings, item.get("message", ""), _context_for(item)
+            )
+            try:
+                _, follow_up, duplicate = store.reply(item_id, response.text)
+            except KeyError:
+                return
+            if duplicate:
+                return
+            if follow_up and follow_up.get("source") == "gemini":
+                _auto_answer_gemini(follow_up["id"])
+        except Exception:  # noqa: BLE001 - 자동 응답 실패가 요청을 깨지 않게
+            return
+
+    def _maybe_auto_answer(background: BackgroundTasks, item: dict) -> None:
+        if item.get("source") == "gemini":
+            background.add_task(_auto_answer_gemini, item["id"])
+
     # -------------------------------------------------------------- muse-chat
     @app.post("/api/muse-chat/send")
-    def send(payload: SendRequest, caller=Depends(require_auth)):
+    def send(payload: SendRequest, background: BackgroundTasks, caller=Depends(require_auth)):
         item = store.create_send(
             message=payload.message,
             target=payload.target,
             meeting_turns=payload.meeting_turns,
             topic=payload.topic,
+            meeting_mode=payload.meeting_mode,
         )
+        _maybe_auto_answer(background, item)
         meeting_payload = None
         if item.get("meeting_id"):
             meeting_payload = {
@@ -213,13 +284,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "max_turns": item["max_turns"],
                 "turn_index": item["turn_index"],
                 "turns_left": item["turns_left"],
+                "mode": item.get("meeting_mode"),
             }
-        return {"ok": True, "item": item, "meeting": meeting_payload}
+        return {
+            "ok": True,
+            "item": item,
+            "meeting": meeting_payload,
+            "auto_answered": item.get("source") == "gemini",
+        }
 
     @app.get("/api/muse-chat/signal")
     def signal(caller=Depends(require_auth)):
         pending = store.pending()
-        by_source = {"web": 0, "agent-room": 0, "pickle": 0}
+        by_source = {"web": 0, "agent-room": 0, "pickle": 0, "gemini": 0}
         for item in pending:
             by_source[item["source"]] = by_source.get(item["source"], 0) + 1
         return {
@@ -232,7 +309,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/muse-chat/pending")
     def pending(
-        for_agent: Literal["muse", "pickle"] | None = Query(default=None),
+        for_agent: Literal["muse", "pickle", "gemini"] | None = Query(default=None),
         limit: int = Query(default=20, ge=1, le=100),
         caller=Depends(require_auth),
     ):
@@ -245,7 +322,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         }
 
     @app.post("/api/muse-chat/reply")
-    def reply(payload: ReplyRequest, caller=Depends(require_auth)):
+    def reply(payload: ReplyRequest, background: BackgroundTasks, caller=Depends(require_auth)):
         try:
             item, follow_up, duplicate = store.reply(payload.id, payload.reply)
         except KeyError:
@@ -263,6 +340,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     "item": item,
                 },
             )
+        if follow_up:
+            _maybe_auto_answer(background, follow_up)
         return {
             "ok": True,
             "duplicate": False,

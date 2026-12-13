@@ -1,10 +1,11 @@
 # ai-office-relay
 
-비서실 지시 · 메타 뮤즈 · 피클 AI를 한 대화방에서 이어 주는 중계 서버입니다.
+비서실 지시 · 메타 뮤즈 · 피클 AI · ✨ 제미나이를 한 대화방에서 이어 주는 중계 서버입니다.
 FastAPI + Uvicorn, Render 무료 인스턴스($0/월) 기준으로 만들었습니다.
 
 - 대시보드(`ai-office-web`, GitHub Pages)는 **Google 로그인 → 24시간 세션 토큰**으로 접속합니다.
 - 메타 뮤즈와 피클 AI는 **`X-API-Key`(RELAY_SHARED_KEY)** 로만 접속합니다.
+- **제미나이는 서버가 직접 답합니다.** `GEMINI_API_KEY` 가 있으면 단건 지시·회의 차례를 서버가 Gemini REST API로 바로 응답합니다(실측 1~2초).
 - 비밀값은 전부 환경변수에서만 읽습니다. 저장소에는 값이 하나도 들어 있지 않습니다.
 
 ---
@@ -19,9 +20,10 @@ ai-office-relay/
 │   ├── security.py      # X-API-Key 검증 · 24시간 HMAC 세션 · 분당 제한
 │   ├── google_auth.py   # Google ID 토큰 검증(google-auth 또는 tokeninfo)
 │   ├── meeting.py       # 자동 회의 규칙(턴 순서·본문 인용)
+│   ├── gemini_client.py # 제미나이 REST 호출(urllib 만 사용, 실패는 한국어 안내문으로)
 │   ├── store.py         # 상태 JSON 저장(원자적 쓰기·100건 유지·Gist 백업)
 │   └── util.py
-├── tests/               # pytest 58개
+├── tests/               # pytest 71개
 ├── muse_relay.py        # 뮤즈용 도우미(signal·pending·reply·feed)
 ├── pickle_check.sh.example  # 피클 5분 확인용 check.sh 예시
 ├── requirements.txt · requirements-dev.txt · pytest.ini
@@ -50,7 +52,7 @@ DEV_STATIC_DIR=../ai-office-web uvicorn app.main:app --reload --port 8000
 ## 3. 테스트
 
 ```bash
-python -m pytest          # 58 passed
+python -m pytest          # 71 passed
 ```
 
 검증하는 것:
@@ -60,7 +62,8 @@ python -m pytest          # 58 passed
 | Google 로그인 | 토큰 검증(모킹) → 허용 이메일 대조 → 24시간 세션 발급, 발급자·대상·미인증 메일 거부, 설정 누락 503 |
 | 세션 토큰 | 위조·만료·변조 서명 거부, 401 → 로그아웃 |
 | 공용 키 | 모든 기계용 엔드포인트에서 키 없음/오류 키 401, 키 비어 있으면 절대 통과 안 됨 |
-| 자동 회의 | 4턴 생성·종료, 2·6·8·10턴 길이, 턴 순서(agent-room→pickle→agent-room→pickle), 직전 답변 인용, `turns_left=0` 종료 |
+| 자동 회의 | 4턴 생성·종료, 2·6·8·10턴 길이, 세 모드 순서(muse_pickle·pickle_gemini·all), 직전 답변 인용, `turns_left=0` 종료 |
+| 제미나이 | 단건 지시 즉시 응답, 4턴회의에서 제미나이 턴 자동 응답, 키 없음·API 오류 시 안내문(서버 생존), 맥락 전달, health 노출 |
 | 무한루프 방지 | 같은 `/reply` 두 번째 호출 409·턴 추가 없음, 같은 `meeting_id`에 pending이 있으면 추가 생성 없음, `meeting_turns` 0·11·99 → 422 |
 | 저장 | 원자적 파일 쓰기(임시 파일 없음), 재시작 후 복원, 130건 → 100건 유지, pending·미확인 보존 |
 | 제한 | 분당 초과 429 + `Retry-After`, CORS는 `ALLOWED_ORIGINS`만 허용 |
@@ -74,25 +77,34 @@ python -m pytest          # 58 passed
 |---|---|---|---|
 | GET | `/health` | 공개 | 상태 확인(Render 헬스체크) |
 | POST | `/api/auth/google` | 대시보드 | `{id_token}` → 세션 토큰(`expires_in` 86400) |
-| POST | `/api/muse-chat/send` | 대시보드 | `{message, target, meeting_turns, topic}` → 항목 1건 생성 |
+| POST | `/api/muse-chat/send` | 대시보드 | `{message, target, meeting_turns, topic, meeting_mode}` → 항목 1건 생성(`target=gemini`면 서버가 바로 답함) |
 | GET | `/api/muse-chat/signal` | 뮤즈·피클 | `has_pending`·`by_source` 만 확인(가벼움) |
-| GET | `/api/muse-chat/pending?for_agent=muse\|pickle` | 뮤즈·피클 | 자기 몫 대기 항목 |
+| GET | `/api/muse-chat/pending?for_agent=muse\|pickle\|gemini` | 뮤즈·피클 | 자기 몫 대기 항목 |
 | POST | `/api/muse-chat/reply` | 뮤즈·피클 | `{id, reply}` → `pending→done` + 다음 턴 1건 |
 | GET | `/api/muse-chat/replies?unacked_only=true` | 대시보드 | 답변 목록(폴링 25초) |
 | POST | `/api/muse-chat/ack` | 대시보드 | `{id}` 또는 `{ids:[...]}` 확인 처리 |
 | GET | `/api/agent-chat/feed` | 대시보드 | 대기+완료 시간순, **읽기 전용**(폴링 28초) |
 
-항목 필드: `id`, `message`, `source`(`web`·`agent-room`·`pickle`), `status`(`pending`·`done`),
-`reply`, `created_at`, `replied_at`, `acked`, `meeting_id`, `topic`, `turn_index`, `max_turns`, `turns_left`.
+항목 필드: `id`, `message`, `source`(`web`·`agent-room`·`pickle`·`gemini`), `status`(`pending`·`done`),
+`reply`, `created_at`, `replied_at`, `acked`, `meeting_id`, `topic`, `meeting_mode`, `turn_index`, `max_turns`, `turns_left`.
 (회의 다음 턴에는 `previous_item_id`가 함께 붙습니다.)
+
+`/health` 는 `gemini_configured`(키 있음/없음)와 `gemini_model` 을 함께 돌려줍니다. 키 값 자체는 절대 나가지 않습니다.
 
 ### 자동 회의 규칙
 
 - `meeting_turns`는 **1~10**(기본 1). 1이면 회의가 아니고, 2 이상이면 회의입니다.
-- 회의 첫 턴은 항상 `source="agent-room"`(메타 뮤즈)이고 본문은 `[자동 회의 1/4] 주제`로 시작합니다.
+- `meeting_mode` 는 회의 참여 구성입니다.
+
+  | 모드 | 순서 | 비고 |
+  |---|---|---|
+  | `muse_pickle` | 메타 뮤즈 → 피클 → 메타 뮤즈 … | API 기본값(예전 동작 그대로) |
+  | `pickle_gemini` | 제미나이 → 피클 → 제미나이 … | 웹 기본 선택, 뮤즈 없이 2인 회의 |
+  | `all` | 제미나이 → 피클 → 메타 뮤즈 → 제미나이 … | 3인 회의 |
+
+- **`gemini` 차례는 서버가 직접 답합니다.** `/send`·`/reply` 응답을 돌려준 뒤(BackgroundTasks) Gemini API를 불러 그 항목에 `reply`를 저장하고, 다음 턴이 또 제미나이면 이어서 답합니다. 나머지 참가자는 지금처럼 `pending` 을 폴링해 갑니다.
 - `/reply`로 `pending→done`이 될 때만 다음 턴이 **1건** 생깁니다.
-  `agent-room`·`web` 다음은 `pickle`, `pickle` 다음은 `agent-room`.
-- 다음 턴 본문에는 `[자동 회의 n/max] 주제` + **직전 발언과 그 화자**가 인용되어 맥락이 이어집니다.
+- 다음 턴 본문에는 `[자동 회의 n/max] 주제` + **직전 발언과 그 화자**가 인용되어 맥락이 이어집니다. 제미나이에게도 이 맥락이 함께 전달됩니다.
 - `turn_index == max_turns`가 되면 더 만들지 않고 회의가 끝납니다(`turns_left=0`).
 
 무한루프 방지 3중 장치:
@@ -113,6 +125,20 @@ python -m pytest          # 58 passed
 | `GOOGLE_CLIENT_ID` | OAuth 웹 클라이언트 ID | `config.js`의 값과 동일(공개 값) |
 | `ALLOWED_EMAILS` | 로그인 허용 이메일 | 쉼표 구분 |
 | `ALLOWED_ORIGINS` | `https://wy0727-prog.github.io` | 대시보드 주소(CORS) |
+| `GEMINI_API_KEY` | 금고의 Gemini API 키 | **넣어야 제미나이가 답합니다.** 없으면 안내문만 남기고 서버는 정상 |
+| `GEMINI_MODEL` | `gemini-3.5-flash-lite` | `render.yaml` 기본값. 바꿀 때만 수정 |
+
+### 제미나이 모델 고르는 법 (2026-12 실호출 기준)
+
+| 모델 | 결과 |
+|---|---|
+| `gemini-3.5-flash-lite` | 즉시 200 OK — **기본값** |
+| `gemini-2.5-flash` / `gemini-2.5-flash-lite` | 404 no longer available to new users |
+| `gemini-flash-latest` | 응답이 느려 타임아웃 |
+
+키가 없거나 API가 오류를 내면 서버는 죽지 않고 해당 항목 `reply` 에
+`❗ 제미나이 API 키가 서버에 없어…` / `❗ 제미나이 응답을 받지 못했어요 (HTTP 429…)` 같은
+안내를 남깁니다(회의도 멈추지 않습니다). 타임아웃은 `GEMINI_TIMEOUT_SECONDS`(기본 20초)입니다.
 
 ### 무료 플랜에서 알아 둘 것
 

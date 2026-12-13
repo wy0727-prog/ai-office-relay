@@ -16,6 +16,11 @@ DEFAULT_ALLOWED_ORIGINS = (
     "https://wy0727-prog.github.io,http://localhost:8000,http://127.0.0.1:8000"
 )
 
+# `gemini-2.5-flash` 계열은 신규 사용자에게 404(no longer available),
+# `gemini-flash-latest`는 응답이 느려 타임아웃이 난다. 2026-12 실호출로 확인한
+# 기본값은 `gemini-3.5-flash-lite`(즉시 200 OK)이다.
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
+
 
 def _csv(value: str | None) -> list[str]:
     return [part.strip() for part in (value or "").split(",") if part.strip()]
@@ -41,6 +46,9 @@ class Settings:
     gist_id: str = ""
     github_token: str = ""
     dev_static_dir: str = ""
+    gemini_api_key: str = ""
+    gemini_model: str = DEFAULT_GEMINI_MODEL
+    gemini_timeout_seconds: int = 20
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -58,6 +66,11 @@ class Settings:
             gist_id=os.environ.get("SNAPSHOT_GIST_ID", "").strip(),
             github_token=os.environ.get("GITHUB_TOKEN", "").strip(),
             dev_static_dir=os.environ.get("DEV_STATIC_DIR", "").strip(),
+            gemini_api_key=os.environ.get("GEMINI_API_KEY", "").strip(),
+            gemini_model=(
+                os.environ.get("GEMINI_MODEL", "").strip() or DEFAULT_GEMINI_MODEL
+            ),
+            gemini_timeout_seconds=_int(os.environ.get("GEMINI_TIMEOUT_SECONDS"), 20),
         )
 
     @property
@@ -71,3 +84,8 @@ class Settings:
     @property
     def configured(self) -> bool:
         return bool(self.shared_key)
+
+    @property
+    def gemini_configured(self) -> bool:
+        """True when the server can answer as 제미나이 by itself."""
+        return bool(self.gemini_api_key)
