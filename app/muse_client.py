@@ -1,7 +1,8 @@
 """뮤즈(메타 뮤즈) 응답 생성 — 서버가 직접 답하는 두 번째 자리입니다.
 
-제미나이(`gemini_client.py`)와 **같은 Gemini 키·같은 모델**을 쓰지만,
-시스템 프롬프트로 역할을 확실히 갈라 놓습니다.
+제미나이(`gemini_client.py`)와 **같은 Gemini 키·같은 모델**을 쓰고,
+**같은 재시도·예비 모델 폴백**(`gemini_client.answer_text`)을 그대로 씁니다.
+시스템 프롬프트로만 역할을 확실히 갈라 놓습니다.
 
 * 제미나이 = 실무·숫자·실행 일정·데이터 검증
 * 뮤즈     = 기획·카피라이팅·브랜드/고객 심리·발상의 전환(크리에이티브)
@@ -16,7 +17,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from . import gemini_client
-from .config import DEFAULT_GEMINI_MODEL, Settings
+from .config import Settings
 
 # 뮤즈의 자리. 제미나이와 말투·관점이 겹치지 않게 '각도를 트는 한 문장'과
 # '실제로 쓸 수 있는 문구'를 요구하고, 숫자·일정 정리는 제미나이 몫으로 남긴다.
@@ -57,6 +58,8 @@ MUSE_MAX_OUTPUT_TOKENS = 800
 class MuseResponse:
     text: str
     error: str | None = None
+    model: str | None = None
+    attempts: int = 0
 
     @property
     def ok(self) -> bool:
@@ -68,29 +71,23 @@ def answer(
     instruction: str,
     context: str = "",
 ) -> MuseResponse:
-    """항목 1건에 대한 뮤즈 답. 실패해도 안내 문구를 담아 돌려준다."""
-    if not settings.gemini_api_key:
-        return MuseResponse(text=FALLBACK_NO_KEY, error="no_key")
-    prompt = gemini_client.compose_prompt(instruction, context)
-    try:
-        text = gemini_client.generate_text(
-            prompt,
-            api_key=settings.gemini_api_key,
-            model=settings.gemini_model or DEFAULT_GEMINI_MODEL,
-            system=MUSE_SYSTEM,
-            timeout=max(5, settings.gemini_timeout_seconds),
-            temperature=MUSE_TEMPERATURE,
-            max_output_tokens=MUSE_MAX_OUTPUT_TOKENS,
-        )
-    except gemini_client.GeminiError as exc:
-        reason = str(exc)
-        if reason == "GEMINI_API_KEY is not configured":
-            return MuseResponse(text=FALLBACK_NO_KEY, error="no_key")
-        return MuseResponse(
-            text=(
-                f"❗ 뮤즈 응답을 받지 못했어요 ({reason}). "
-                "잠시 뒤 다시 보내 주시면 이어서 답할게요."
-            ),
-            error=reason,
-        )
-    return MuseResponse(text=text)
+    """항목 1건에 대한 뮤즈 답. 실패해도 안내 문구를 담아 돌려준다.
+
+    재시도·예비 모델 폴백은 제미나이와 같은 `gemini_client.answer_text` 가 한다.
+    """
+    result = gemini_client.answer_text(
+        settings,
+        instruction,
+        context,
+        persona="뮤즈",
+        system=MUSE_SYSTEM,
+        temperature=MUSE_TEMPERATURE,
+        max_output_tokens=MUSE_MAX_OUTPUT_TOKENS,
+        no_key_text=FALLBACK_NO_KEY,
+    )
+    return MuseResponse(
+        text=result.text,
+        error=result.error,
+        model=result.model,
+        attempts=result.attempts,
+    )

@@ -22,11 +22,11 @@ ai-office-relay/
 │   ├── google_auth.py   # Google ID 토큰 검증(google-auth 또는 tokeninfo)
 │   ├── meeting.py       # 자동 회의 규칙(턴 순서·본문 인용·무제한/턴 간격)
 │   ├── scheduler.py     # 턴 간격 지연 실행(중지 시 예약 취소)
-│   ├── gemini_client.py # 제미나이 REST 호출(urllib 만 사용, 실패는 한국어 안내문으로)
+│   ├── gemini_client.py # 제미나이 REST 호출(urllib 만) + 503 재시도·예비 모델 폴백
 │   ├── muse_client.py   # 뮤즈 페르소나(같은 키·같은 모델, 다른 system 프롬프트)
 │   ├── store.py         # 상태 JSON 저장(원자적 쓰기·100건 유지·Gist 백업)
 │   └── util.py
-├── tests/               # pytest 120개
+├── tests/               # pytest 141개
 ├── muse_relay.py        # 뮤즈용 도우미(signal·pending·reply·feed)
 ├── pickle_check.sh.example  # 피클 5분 확인용 check.sh 예시
 ├── requirements.txt · requirements-dev.txt · pytest.ini
@@ -55,7 +55,7 @@ DEV_STATIC_DIR=../ai-office-web uvicorn app.main:app --reload --port 8000
 ## 3. 테스트
 
 ```bash
-python -m pytest          # 120 passed
+python -m pytest          # 141 passed
 ```
 
 검증하는 것:
@@ -143,6 +143,8 @@ python -m pytest          # 120 passed
 | `ALLOWED_ORIGINS` | `https://wy0727-prog.github.io` | 대시보드 주소(CORS) |
 | `GEMINI_API_KEY` | 금고의 Gemini API 키 | **넣어야 제미나이·뮤즈가 답합니다.** 없으면 안내문만 남기고 서버는 정상 |
 | `GEMINI_MODEL` | `gemini-3.5-flash-lite` | `render.yaml` 기본값. 바꿀 때만 수정 |
+| `GEMINI_FALLBACK_MODELS` | `gemini-3.1-flash-lite,gemini-flash-lite-latest` | 기본 모델이 503일 때 순서대로 넘어갈 예비 무료 모델 |
+| `GEMINI_MAX_RETRIES` | `2` | 기본 모델 재시도 횟수(1초·2초 대기) |
 | `MUSE_AUTO_REPLY` | `1` | 서버가 뮤즈 자리를 답함(기본). `0` 이면 예전처럼 pending 으로 남겨 외부 뮤즈 앱이 집어 감 |
 
 ### 제미나이 모델 고르는 법 (2026-12 실호출 기준)
@@ -150,8 +152,22 @@ python -m pytest          # 120 passed
 | 모델 | 결과 |
 |---|---|
 | `gemini-3.5-flash-lite` | 즉시 200 OK — **기본값** |
-| `gemini-2.5-flash` / `gemini-2.5-flash-lite` | 404 no longer available to new users |
-| `gemini-flash-latest` | 응답이 느려 타임아웃 |
+| `gemini-3.1-flash-lite` · `gemini-flash-lite-latest` | 200 OK — **예비 모델**(2026-12-15 실호출) |
+| `gemini-2.5-flash` / `gemini-2.5-flash-lite` | 404 no longer available to new users — 폴백 목록에 넣어도 404 로 건너뛸 뿐 |
+| `gemini-3.x-flash`(비-lite) · `gemini-flash-latest` | 응답이 느려 타임아웃 |
+
+### 503 과부하 대응 (2026-12-15 추가)
+
+무료 API는 피크 타임에 `503 high demand` 를 자주 돌려줍니다. 이제 서버가 알아서 다시 부릅니다.
+
+1. 기본 모델(`GEMINI_MODEL`)로 먼저 호출 → `503·502·504·500·429·시간초과·연결실패`면 **1초 → 2초** 쉬고 재시도(최대 2회).
+2. 그래도 안 되면 **예비 모델**(`GEMINI_FALLBACK_MODELS`) 순서대로 자동 전환(모델당 첫 호출 + 1회 재시도).
+3. `401·403·400`(키·요청 오류)은 다시 불러도 같으니 즉시 안내, `404`(단종 모델)는 다음 예비 모델로 바로 건너뜁니다.
+4. 모든 모델이 실패하면 `❗ …응답을 받지 못했어요 (HTTP 503 … — 모델 3개를 7회 시도했지만 모두 실패)` 처럼 어느 모델을 몇 번 불렀는지 남깁니다. 전체 시도는 `GEMINI_RETRY_BUDGET_SECONDS`(기본 45초) 안에서 끝납니다.
+
+재시도·폴백은 `gemini_client.generate_text_resilient()` 한 곳에 있고, 제미나이와 뮤즈가
+`gemini_client.answer_text()` 를 같이 씁니다(페르소나만 다름). `/health` 에서
+`gemini_fallback_models`·`gemini_max_retries` 로 현재 정책을 확인할 수 있습니다.
 
 키가 없거나 API가 오류를 내면 서버는 죽지 않고 해당 항목 `reply` 에
 `❗ 제미나이 API 키가 서버에 없어…` / `❗ 제미나이 응답을 받지 못했어요 (HTTP 429…)` 같은

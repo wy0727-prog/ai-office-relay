@@ -21,6 +21,19 @@ DEFAULT_ALLOWED_ORIGINS = (
 # 기본값은 `gemini-3.5-flash-lite`(즉시 200 OK)이다.
 DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 
+# 기본 모델이 503(과부하)로 막힐 때 순서대로 넘어갈 예비 무료 모델.
+# 2026-12-15 이 키로 직접 호출해 살아 있는 것만 확인했다:
+#   gemini-3.5-flash-lite(기본) 200 · gemini-3.1-flash-lite 200 ·
+#   gemini-flash-lite-latest 200. 반면 gemini-2.5-flash/-lite 는 404(신규 사용자
+#   사용 불가), gemini-3.x-flash(비-lite) 계열은 20초 타임아웃이었다.
+DEFAULT_GEMINI_FALLBACK_MODELS = ("gemini-3.1-flash-lite", "gemini-flash-lite-latest")
+
+# 일시 오류 재시도 기본값: 기본 모델 첫 호출 + 2회 재시도(1초, 2초 대기),
+# 전체 시도에 쓰는 시간 상한(초).
+DEFAULT_GEMINI_MAX_RETRIES = 2
+DEFAULT_GEMINI_RETRY_DELAYS = (1.0, 2.0)
+DEFAULT_GEMINI_RETRY_BUDGET_SECONDS = 45
+
 
 def _csv(value: str | None) -> list[str]:
     return [part.strip() for part in (value or "").split(",") if part.strip()]
@@ -31,6 +44,17 @@ def _int(value: str | None, default: int) -> int:
         return int(str(value).strip())
     except (TypeError, ValueError):
         return default
+
+
+def _floats(value: str | None, default: tuple[float, ...]) -> list[float]:
+    """`1,2` → [1.0, 2.0]. 비었거나 숫자가 아니면 기본값."""
+    parts = _csv(value)
+    if not parts:
+        return list(default)
+    try:
+        return [float(part) for part in parts]
+    except ValueError:
+        return list(default)
 
 
 def _flag(value: str | None, default: bool) -> bool:
@@ -56,6 +80,15 @@ class Settings:
     gemini_api_key: str = ""
     gemini_model: str = DEFAULT_GEMINI_MODEL
     gemini_timeout_seconds: int = 20
+    # 503 과부하 때 순서대로 넘어갈 예비 모델과 재시도 정책.
+    gemini_fallback_models: list[str] = field(
+        default_factory=lambda: list(DEFAULT_GEMINI_FALLBACK_MODELS)
+    )
+    gemini_max_retries: int = DEFAULT_GEMINI_MAX_RETRIES
+    gemini_retry_delays: list[float] = field(
+        default_factory=lambda: list(DEFAULT_GEMINI_RETRY_DELAYS)
+    )
+    gemini_retry_budget_seconds: int = DEFAULT_GEMINI_RETRY_BUDGET_SECONDS
     # 뮤즈 자리를 서버가 대신 답할지. 외부 뮤즈 앱을 다시 붙일 때는
     # MUSE_AUTO_REPLY=0 으로 두면 예전처럼 pending 으로 남는다.
     muse_auto_reply: bool = True
@@ -81,6 +114,20 @@ class Settings:
                 os.environ.get("GEMINI_MODEL", "").strip() or DEFAULT_GEMINI_MODEL
             ),
             gemini_timeout_seconds=_int(os.environ.get("GEMINI_TIMEOUT_SECONDS"), 20),
+            gemini_fallback_models=(
+                _csv(os.environ.get("GEMINI_FALLBACK_MODELS"))
+                or list(DEFAULT_GEMINI_FALLBACK_MODELS)
+            ),
+            gemini_max_retries=_int(
+                os.environ.get("GEMINI_MAX_RETRIES"), DEFAULT_GEMINI_MAX_RETRIES
+            ),
+            gemini_retry_delays=_floats(
+                os.environ.get("GEMINI_RETRY_DELAYS"), DEFAULT_GEMINI_RETRY_DELAYS
+            ),
+            gemini_retry_budget_seconds=_int(
+                os.environ.get("GEMINI_RETRY_BUDGET_SECONDS"),
+                DEFAULT_GEMINI_RETRY_BUDGET_SECONDS,
+            ),
             muse_auto_reply=_flag(os.environ.get("MUSE_AUTO_REPLY"), True),
         )
 
@@ -95,6 +142,16 @@ class Settings:
     @property
     def configured(self) -> bool:
         return bool(self.shared_key)
+
+    @property
+    def gemini_model_chain(self) -> list[str]:
+        """기본 모델 → 예비 모델 순서(중복·빈 값 제거)."""
+        chain: list[str] = []
+        for name in [self.gemini_model or DEFAULT_GEMINI_MODEL, *self.gemini_fallback_models]:
+            name = (name or "").strip()
+            if name and name not in chain:
+                chain.append(name)
+        return chain
 
     @property
     def gemini_configured(self) -> bool:

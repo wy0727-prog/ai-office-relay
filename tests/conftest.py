@@ -48,6 +48,18 @@ def _block_real_gemini(monkeypatch):
     monkeypatch.setattr(gemini_client, "generate_text", _blocked)
 
 
+@pytest.fixture(autouse=True)
+def retry_sleeps(monkeypatch):
+    """재시도 대기는 실제로 기다리지 않고 기록만 한다(테스트를 빠르게)."""
+    waits: list[float] = []
+
+    def _fast(seconds: float) -> None:
+        waits.append(seconds)
+
+    monkeypatch.setattr(gemini_client, "_sleep", _fast)
+    return waits
+
+
 @pytest.fixture
 def settings(tmp_path) -> Settings:
     return Settings(

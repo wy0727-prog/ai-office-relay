@@ -131,7 +131,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app = FastAPI(
         title="AI Office Relay",
-        version="1.3.0",
+        version="1.4.0",
         description="비서실 지시 · 메타 뮤즈 · 피클 AI · 제미나이 자동 회의 중계 서버",
     )
     app.state.settings = settings
@@ -179,6 +179,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "configured": settings.configured,
             "gemini_configured": settings.gemini_configured,
             "gemini_model": settings.gemini_model,
+            # 503 과부하 때 넘어갈 예비 모델·재시도 횟수(비밀값 아님).
+            "gemini_fallback_models": settings.gemini_fallback_models,
+            "gemini_max_retries": settings.gemini_max_retries,
             "muse_configured": settings.muse_configured,
             "muse_auto_reply": settings.muse_auto_reply,
             "time": now_iso(),
