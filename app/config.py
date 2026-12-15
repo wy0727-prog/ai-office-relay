@@ -35,6 +35,12 @@ DEFAULT_GEMINI_RETRY_DELAYS = (1.0, 2.0)
 DEFAULT_GEMINI_RETRY_BUDGET_SECONDS = 45
 
 
+# 실시간 핑퐁(gemini_muse) 안전 상한 — 무제한·즉각에서도 API 폭주·무한 체인을 막는다.
+# 한 번의 자동응답 체인에 답할 최대 턴 수와, 체인 사이 안전 간격(초).
+DEFAULT_GEMINI_MUSE_MAX_CHAIN = 10
+DEFAULT_GEMINI_MUSE_PAUSE_SEC = 5.0
+
+
 def _csv(value: str | None) -> list[str]:
     return [part.strip() for part in (value or "").split(",") if part.strip()]
 
@@ -55,6 +61,14 @@ def _floats(value: str | None, default: tuple[float, ...]) -> list[float]:
         return [float(part) for part in parts]
     except ValueError:
         return list(default)
+
+
+def _float(value: str | None, default: float) -> float:
+    """환경변수 하나를 실수로. 비었거나 숫자가 아니면 기본값."""
+    try:
+        return float(str(value).strip())
+    except (TypeError, ValueError):
+        return default
 
 
 def _flag(value: str | None, default: bool) -> bool:
@@ -92,6 +106,9 @@ class Settings:
     # 뮤즈 자리를 서버가 대신 답할지. 외부 뮤즈 앱을 다시 붙일 때는
     # MUSE_AUTO_REPLY=0 으로 두면 예전처럼 pending 으로 남는다.
     muse_auto_reply: bool = True
+    # 실시간 핑퐁(gemini_muse) 안전 상한 — 한 체인 최대 턴 수와 체인 사이 간격(초).
+    gemini_muse_max_chain: int = DEFAULT_GEMINI_MUSE_MAX_CHAIN
+    gemini_muse_pause_sec: float = DEFAULT_GEMINI_MUSE_PAUSE_SEC
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -129,6 +146,20 @@ class Settings:
                 DEFAULT_GEMINI_RETRY_BUDGET_SECONDS,
             ),
             muse_auto_reply=_flag(os.environ.get("MUSE_AUTO_REPLY"), True),
+            gemini_muse_max_chain=max(
+                1,
+                _int(
+                    os.environ.get("GEMINI_MUSE_MAX_CHAIN"),
+                    DEFAULT_GEMINI_MUSE_MAX_CHAIN,
+                ),
+            ),
+            gemini_muse_pause_sec=max(
+                0.0,
+                _float(
+                    os.environ.get("GEMINI_MUSE_PAUSE_SEC"),
+                    DEFAULT_GEMINI_MUSE_PAUSE_SEC,
+                ),
+            ),
         )
 
     @property

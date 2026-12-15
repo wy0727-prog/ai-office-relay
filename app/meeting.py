@@ -7,6 +7,7 @@ The order depends on `meeting_mode`:
     muse_pickle  (기본값, 기존 동작)  메타 뮤즈 → 피클 → 메타 뮤즈 → 피클 → …
     pickle_gemini                     제미나이 → 피클 → 제미나이 → 피클 → …
     all                               제미나이 → 피클 → 메타 뮤즈 → 제미나이 → …
+    gemini_muse  (실시간 핑퐁)         제미나이 → 메타 뮤즈 → 제미나이 → 메타 뮤즈 → …
 
 `gemini` 차례는 서버가 Gemini API로 직접 답하므로(즉시 응답) 메타 뮤즈가
 연결되지 않아도 바로 2인 자동 회의가 돌아간다.
@@ -20,6 +21,12 @@ meeting can ever produce is bounded by `max_turns` (2–50). `max_turns = 0` mea
 saved at once, but the next turn is created only after that many seconds
 (`awaiting_next_turn` + `next_turn_due_at` on the answered item), and a stop in
 between cancels it.
+
+`gemini_muse` 는 **피클 차례 없이** 제미나이와 뮤즈만 번갈아 도는 실시간 핑퐁
+모드다. 두 자리 모두 서버가 답하므로 피클의 5분 폴링을 기다리지 않고 이어진다.
+그래서 피클은 발언자로 끼지 않고, `feedback_item()` 으로 만드는 **팀장 피드백**
+항목(`injected=True`, `source=pickle`, `status=done`)으로 대화 중간에 정정·추가
+지시를 넣는다. 이 항목은 다음 제미나이·뮤즈 프롬프트의 맥락에 그대로 들어간다.
 """
 
 from __future__ import annotations
@@ -47,7 +54,13 @@ MEETING_ORDER: dict[str, tuple[str, ...]] = {
     "muse_pickle": ("agent-room", "pickle"),
     "pickle_gemini": ("gemini", "pickle"),
     "all": ("gemini", "pickle", "agent-room"),
+    # 실시간 핑퐁: 피클 차례 없이 제미나이 ↔ 뮤즈만. 두 자리 모두 서버가 답하므로
+    # 5분 폴링을 기다리지 않고 이어서 돈다(무제한은 /stop 전까지).
+    "gemini_muse": ("gemini", "agent-room"),
 }
+
+# 실시간 핑퐁 모드 이름. main 의 연속 자동응답 상한·피클 점검이 이 값을 본다.
+PINGPONG_MODE = "gemini_muse"
 # API 기본값은 관례적으로 기존 동작(뮤즈+피클)을 유지한다. 웹 화면은 항상
 # meeting_mode 를 명시로 보내고, 기본 선택은 pickle_gemini 다.
 DEFAULT_MEETING_MODE = "muse_pickle"
@@ -55,6 +68,11 @@ DEFAULT_MEETING_MODE = "muse_pickle"
 
 def normalise_mode(mode: str | None) -> str:
     return mode if mode in MEETING_ORDER else DEFAULT_MEETING_MODE
+
+
+def is_pingpong(mode: str | None) -> bool:
+    """제미나이 ↔ 뮤즈 실시간 핑퐁 모드인가."""
+    return normalise_mode(mode) == PINGPONG_MODE
 
 
 # `meeting_turns=0` 은 무제한 회의(수동 종료 전까지 계속)를 뜻한다.
@@ -114,6 +132,8 @@ def _base_item(
         "next_turn_due_at": None,
         "meeting_stopped": False,
         "stopped_at": None,
+        # 팀장(피클 AI) 중간 피드백 주입 항목인지 — 회의 턴 수에 들어가지 않는다.
+        "injected": False,
     }
 
 
@@ -162,6 +182,45 @@ def first_turn(
         turn_index=1,
         max_turns=1,
     )
+
+
+# 팀장(피클 AI) 피드백 항목의 머리말. 화면·피드에서 일반 발언과 구분된다.
+FEEDBACK_LABEL = "팀장 피드백"
+
+
+def feedback_item(
+    *,
+    meeting_id: str,
+    feedback: str,
+    topic: str | None = None,
+    turn_index: int = 1,
+    max_turns: int = 1,
+    source: str = "pickle",
+    meeting_mode: str | None = None,
+) -> dict:
+    """대화 중간에 꽂는 팀장 정정·추가 지시 1건(이미 답한 것으로 기록).
+
+    `injected=True` 로 표시해 회의 턴 수(turn_index 증가·turns_left)에 영향을 주지
+    않으면서, 다음 제미나이·뮤즈 턴의 맥락에는 포함되게 한다.
+    """
+    text = (feedback or "").strip()
+    if not text:
+        raise ValueError("feedback is empty")
+    item = _base_item(
+        message=f"[{FEEDBACK_LABEL}] {(topic or '회의').strip()}",
+        source=source,
+        meeting_id=meeting_id,
+        topic=topic,
+        turn_index=turn_index,
+        max_turns=max_turns,
+        meeting_mode=meeting_mode,
+        turn_interval_sec=0,
+    )
+    item["status"] = "done"
+    item["reply"] = text
+    item["replied_at"] = item["created_at"]
+    item["injected"] = True
+    return item
 
 
 def next_source(source: str, meeting_mode: str | None = None) -> str:

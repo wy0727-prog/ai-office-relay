@@ -26,10 +26,19 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 from . import gemini_client, google_auth, meeting, muse_client
 from .config import Settings
 from .scheduler import TurnScheduler
-from .security import RateLimiter, build_auth, make_session_token
-from .store import Store, seconds_until
+from .security import RateLimiter, build_api_key_auth, build_auth, make_session_token
+from .store import MeetingStopped, Store, seconds_until
 from .util import now_iso
 
+
+# ── 자동 응답 체인 상한 ────────────────────────────────────────────
+# 한 번의 요청 처리(BackgroundTasks) 안에서 연속으로 자동 응답하는 최대 턴 수.
+#  * 다른 모드: 턴마다 피클 차례가 끼어 체인이 길지 않다.
+#  * 실시간 핑퐁(gemini_muse): 피클 차례 없이 제미나이↔뮤즈가 계속 이어지므로
+#    한 체인을 `GEMINI_MUSE_MAX_CHAIN`(기본 10턴)에서 끊고, `GEMINI_MUSE_PAUSE_SEC`
+#    (기본 5초) 쉰 뒤 다음 체인으로 잇는다(API 폭주·무한 재귀 방지).
+#    회의 자체는 /stop 까지 계속된다. 두 값은 환경변수로 바꿀 수 있다.
+AUTO_ANSWER_MAX_CHAIN = 6
 
 
 def schedule_delay(item: dict) -> float:
@@ -69,8 +78,8 @@ class SendRequest(BaseModel):
     meeting_turns: int = Field(default=1, ge=0, le=50)
     topic: str | None = Field(default=None, max_length=500)
     # 회의 참여 구성. API 기본값은 기존 동작(뮤즈+피클)을 유지하고,
-    # 웹 화면은 항상 명시로 보낸다(기본 선택 pickle_gemini).
-    meeting_mode: Literal["muse_pickle", "pickle_gemini", "all"] = "muse_pickle"
+    # 웹 화면은 항상 명시로 보낸다(기본 선택 gemini_muse = 실시간 핑퐁).
+    meeting_mode: Literal["muse_pickle", "pickle_gemini", "all", "gemini_muse"] = "muse_pickle"
     # 리터럴로 받아 두면 허용값 밖은 자동으로 422가 된다.
     turn_interval_sec: Literal[0, 60, 180, 300, 600] = 0
 
@@ -93,6 +102,22 @@ class SendRequest(BaseModel):
 class ReplyRequest(BaseModel):
     id: str = Field(min_length=1, max_length=64)
     reply: str = Field(min_length=1, max_length=8000)
+
+
+class InjectRequest(BaseModel):
+    """팀장(피클 AI) 중간 피드백 — 다음 제미나이·뮤즈 턴의 맥락에 바로 들어간다."""
+
+    feedback: str = Field(min_length=1, max_length=4000)
+    # 대화가 쉬고 있으면 다음 발언자를 열어 핑퐁을 다시 굴릴지(기본 켜짐).
+    trigger_next: bool = True
+
+    @field_validator("feedback")
+    @classmethod
+    def _not_blank(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("feedback must not be blank")
+        return value
 
 
 class AutoAnswerRequest(BaseModel):
@@ -127,11 +152,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     limiter = RateLimiter(settings.rate_limit_per_minute)
     require_auth = build_auth(settings)
+    require_api_key = build_api_key_auth(settings)
     scheduler = TurnScheduler()
 
     app = FastAPI(
         title="AI Office Relay",
-        version="1.4.0",
+        version="1.5.0",
         description="비서실 지시 · 메타 뮤즈 · 피클 AI · 제미나이 자동 회의 중계 서버",
     )
     app.state.settings = settings
@@ -184,6 +210,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "gemini_max_retries": settings.gemini_max_retries,
             "muse_configured": settings.muse_configured,
             "muse_auto_reply": settings.muse_auto_reply,
+            # 회의 참여 구성과 실시간 핑퐁 안전 상한(비밀값 아님).
+            "meeting_modes": list(meeting.MEETING_ORDER),
+            "pingpong": {
+                "max_chain": settings.gemini_muse_max_chain,
+                "pause_seconds": settings.gemini_muse_pause_sec,
+            },
             "time": now_iso(),
         }
 
@@ -249,11 +281,30 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     # --------------------------------------------------- 서버 자동 응답(뮤즈·제미나이)
     def _context_for(item: dict) -> str:
-        """자동 응답에게 넘길 맥락 — 회의면 지난 턴 전부, 단건이면 최근 대화 몇 건."""
+        """자동 응답에게 넘길 맥락 — 회의면 지난 턴 전부, 단건이면 최근 대화 몇 건.
+
+        팀장(피클 AI) 중간 피드백(`injected`)은 맨 앞에 “최우선 반영” 블록으로 따로
+        올리고, 본 흐름에서는 빼서 중복을 막는다. 각 턴은 답할 때마다 이 함수를
+        다시 부르므로 피드백은 바로 다음 턴부터 적용된다.
+        """
         lines: list[str] = []
         if item.get("meeting_id"):
-            for turn in store.meeting_history(item["meeting_id"], limit=12):
-                if turn["id"] == item["id"]:
+            history = store.meeting_history(item["meeting_id"], limit=12)
+            if item.get("topic"):
+                lines.append(f"안건: {item['topic']}")
+            feedback = [
+                turn
+                for turn in history
+                if turn.get("injected") and (turn.get("reply") or "").strip()
+            ]
+            if feedback:
+                lines.append("▶ 팀장(피클 AI) 중간 피드백 — 아래 흐름보다 우선한다:")
+                for turn in feedback[-3:]:
+                    lines.append(
+                        f"- ({turn.get('turn_index')}턴 무렵) {_clip(turn.get('reply'), 400)}"
+                    )
+            for turn in history:
+                if turn["id"] == item["id"] or turn.get("injected"):
                     continue
                 said = (turn.get("reply") or "").strip()
                 if not said:
@@ -262,8 +313,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     f"[{turn.get('turn_index')}턴 · {meeting_speaker(turn.get('source'))}] "
                     f"{_clip(said)}"
                 )
-            if item.get("topic"):
-                lines.insert(0, f"안건: {item['topic']}")
         else:
             recent = [
                 other
@@ -290,7 +339,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     # 다음 턴도 서버 몫일 때만 이어서 답한다. 회의는 max_turns 에서 끝나므로
     # 이 재귀는 턴 수를 넘어설 수 없고, 혹시 모를 반복을 막는 상한을 둔다.
-    AUTO_ANSWER_MAX_CHAIN = 6
+    def _chain_limit(item: dict) -> int:
+        """이 항목이 속한 모드에서 한 번의 체인에 답할 최대 턴 수."""
+        return (
+            settings.gemini_muse_max_chain
+            if meeting.is_pingpong(item.get("meeting_mode"))
+            else AUTO_ANSWER_MAX_CHAIN
+        )
 
     def _answer_as(persona: str, item: dict) -> tuple[str, str | None]:
         context = _context_for(item)
@@ -319,14 +374,30 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if _auto_persona(follow_up.get("source")):
             _auto_answer(follow_up["id"])
 
+    def _schedule_chain_resume(done_item: dict, follow_up: dict) -> None:
+        """연속 자동응답 상한에 닿았을 때, 잠깐 쉬었다가 다음 체인을 잇는다.
+
+        예약 키는 `회의id:항목id` 라, 회의를 중지하면 `cancel_meeting` 이 이 예약도
+        함께 취소한다. 항목은 그동안 `pending` 으로 남아 화면에 보인다.
+        """
+        key = TurnScheduler.key(follow_up.get("meeting_id") or "", follow_up["id"])
+        scheduler.schedule(
+            key,
+            settings.gemini_muse_pause_sec,
+            lambda item_id=follow_up["id"]: _auto_answer(item_id),
+        )
+
     def _auto_answer(item_id: str, depth: int = 0) -> dict | None:
-        """`source` 가 서버 몫(뮤즈·제미나이)인 항목을 직접 답하고 다음 턴으로 넘긴다."""
-        if depth > AUTO_ANSWER_MAX_CHAIN:
-            return None
+        """`source` 가 서버 몫(뮤즈·제미나이)인 항목을 직접 답하고 다음 턴으로 넘긴다.
+
+        실시간 핑퐁(`gemini_muse`)에서는 다음 턴도 서버 몫이라 체인이 계속 이어진다.
+        그래서 `_chain_limit` 에서 한 번에 답하는 턴 수를 끊고, 남은 턴은 짧은
+        안전 간격을 두고 새 체인으로 예약한다.
+        """
         try:
             item = store.get(item_id)
-            if not item or item.get("status") == "done":
-                return None
+            if not item or item.get("status") != "pending":
+                return None  # 이미 답했거나, 중지되어 더 답할 것이 아니다
             persona = _auto_persona(item.get("source"))
             if persona is None:
                 return None  # 응답 자격이 없으면 pending 으로 그대로 둔다
@@ -338,7 +409,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if duplicate:
                 return None
             if follow_up and _auto_persona(follow_up.get("source")):
-                _auto_answer(follow_up["id"], depth + 1)
+                if depth + 1 >= _chain_limit(done_item):
+                    _schedule_chain_resume(done_item, follow_up)
+                else:
+                    _auto_answer(follow_up["id"], depth + 1)
             else:
                 _queue_if_scheduled(done_item)
             return {
@@ -394,11 +468,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         by_source = {"web": 0, "agent-room": 0, "pickle": 0, "gemini": 0}
         for item in pending:
             by_source[item["source"]] = by_source.get(item["source"], 0) + 1
+        # 실시간 핑퐁 회의는 피클 앞 pending 이 생기지 않으므로 따로 알려 준다.
+        # `new_turns_since_feedback > 0` 이면 피클이 깨어나 볼 것이 있다는 뜼이다.
+        pingpong = store.pingpong_meetings()
         return {
             "ok": True,
             "has_pending": bool(pending),
             "pending_count": len(pending),
             "by_source": by_source,
+            "pingpong_meetings": pingpong,
+            "pingpong_review_needed": any(
+                entry["new_turns_since_feedback"] > 0 for entry in pingpong
+            ),
             "server_time": now_iso(),
         }
 
@@ -477,6 +558,70 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         result.pop("items", None)
         result["cancelled_scheduled"] = cancelled_timers
         return {"ok": True, **result, "server_time": now_iso()}
+
+    @app.post("/api/muse-chat/meetings/{meeting_id}/inject")
+    def inject_feedback(
+        meeting_id: str,
+        payload: InjectRequest,
+        background: BackgroundTasks,
+        caller=Depends(require_api_key),
+    ):
+        """팀장(피클 AI) 중간 정정·추가 지시를 진행 중인 회의에 꽂는다.
+
+        * 항목 1건(`source=pickle`, `status=done`, `injected=true`)을 추가하고,
+        * 대기 중인 턴이 있으면 중복 생성 없이 그 턴의 맥락에만 반영하며,
+        * 대화가 쉬고 있으면(`trigger_next`) 다음 발언자를 한 턴 열어 제미나이·뮤즈가
+          다시 답하게 한다(→ 핑퐁 재개).
+        이미 끝난 회의는 409, 모르는 회의는 404다. 인증은 `X-API-Key` 만 받는다.
+        """
+        try:
+            item, follow_up = store.inject_feedback(
+                meeting_id,
+                payload.feedback,
+                trigger_next=payload.trigger_next,
+            )
+        except KeyError:
+            return JSONResponse(
+                status_code=404,
+                content={
+                    "ok": False,
+                    "detail": "unknown meeting id",
+                    "meeting_id": meeting_id,
+                },
+            )
+        except MeetingStopped:
+            return JSONResponse(
+                status_code=409,
+                content={
+                    "ok": False,
+                    "detail": "meeting is already stopped",
+                    "meeting_id": meeting_id,
+                },
+            )
+        except ValueError:
+            return JSONResponse(
+                status_code=422,
+                content={"ok": False, "detail": "feedback must not be blank"},
+            )
+
+        if follow_up:
+            # 제미나이·뮤즈 차례면 서버가 바로 답해 핑퐁을 다시 굴린다.
+            _maybe_auto_answer(background, follow_up)
+        pending = [
+            entry
+            for entry in store.pending()
+            if entry.get("meeting_id") == meeting_id
+        ]
+        return {
+            "ok": True,
+            "meeting_id": meeting_id,
+            "item": item,
+            # 이 피드백은 다음 제미나이·뮤즈 턴의 맥락에 들어간다.
+            "included_in_next_turn": True,
+            "triggered_next_item": follow_up,
+            "pending_turns": len(pending),
+            "server_time": now_iso(),
+        }
 
     @app.post("/api/muse-chat/auto-answer")
     def auto_answer(

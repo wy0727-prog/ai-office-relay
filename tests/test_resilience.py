@@ -323,7 +323,7 @@ def test_settings_read_retry_policy_from_env(monkeypatch):
 def test_health_reports_retry_policy(make_client):
     with make_client(gemini_api_key="gemini-test-key") as client:
         health = client.get("/health").json()
-        assert health["version"] == "1.4.0"
+        assert health["version"] == "1.5.0"
         assert health["gemini_model"] == PRIMARY
         assert health["gemini_fallback_models"] == list(DEFAULT_GEMINI_FALLBACK_MODELS)
         assert health["gemini_max_retries"] == 2

@@ -40,7 +40,13 @@ ITEM_FIELDS = {
     "next_turn_due_at": None,
     "meeting_stopped": False,
     "stopped_at": None,
+    # 팀장(피클 AI) 중간 피드백 주입 항목. 회의 턴 수에는 들어가지 않는다.
+    "injected": False,
 }
+
+
+class MeetingStopped(RuntimeError):
+    """이미 종료된 회의에 피드백을 넣으려 했다(넣어도 반영될 곳이 없다)."""
 
 STATE_VERSION = 2
 STATUSES = ("pending", "done", "stopped")
@@ -168,6 +174,70 @@ class Store:
         with self._lock:
             return meeting_id in self._stopped
 
+    def pingpong_meetings(self, limit: int = 5) -> list[dict]:
+        """지금 돌고 있는 실시간 핑퐁(gemini_muse) 회의 요약 — 피클 5분 점검용.
+
+        피클은 이 모드에서 발언자로 끼지 않으므로 `pending` 만 보면 영영 깨어나지
+        않는다. 그래서 "끝나지 않았고 피클 피드백보다 나중 발언이 있는" 회의를
+        따로 내어 준다(`new_turns_since_feedback` > 0 이면 볼 것이 있다는 뜼).
+        """
+        with self._lock:
+            groups: dict[str, list[dict]] = {}
+            for item in self._items:
+                mid = item.get("meeting_id")
+                if not mid:
+                    continue
+                if not meeting.is_pingpong(item.get("meeting_mode")):
+                    continue
+                groups.setdefault(mid, []).append(dict(item))
+            stopped = set(self._stopped)
+
+        out: list[dict] = []
+        for mid, turns in groups.items():
+            if mid in stopped:
+                continue
+            turns.sort(
+                key=lambda item: (item["created_at"], int(item.get("turn_index") or 1))
+            )
+            real = [item for item in turns if not item.get("injected")]
+            if not real:
+                continue
+            last = real[-1]
+            running = last["status"] == "pending" or bool(last.get("awaiting_next_turn"))
+            if not running:
+                continue  # 자연 종료됐거나 끝난 회의 — 점검할 것이 없다
+
+            feedback = [
+                item
+                for item in turns
+                if item.get("injected") and (item.get("reply") or "").strip()
+            ]
+            last_feedback_at = max(
+                (item.get("created_at") or "" for item in feedback), default=""
+            )
+            new_turns = [
+                item
+                for item in real
+                if item["status"] == "done"
+                and (item.get("replied_at") or item["created_at"]) > last_feedback_at
+            ]
+            out.append(
+                {
+                    "meeting_id": mid,
+                    "topic": last.get("topic"),
+                    "turn_index": int(last.get("turn_index") or 1),
+                    "max_turns": int(last.get("max_turns") or 0),
+                    "unlimited": meeting.is_unlimited(last.get("max_turns")),
+                    "turns_done": sum(1 for item in real if item["status"] == "done"),
+                    "new_turns_since_feedback": len(new_turns),
+                    "feedback_count": len(feedback),
+                    "last_speaker": last.get("source"),
+                    "last_at": last.get("created_at"),
+                }
+            )
+        out.sort(key=lambda entry: entry["last_at"] or "")
+        return out[-limit:] if limit else out
+
     # --------------------------------------------------------------- writes
     def create_send(
         self,
@@ -245,6 +315,68 @@ class Store:
                 False,
             )
 
+    def inject_feedback(
+        self,
+        meeting_id: str,
+        feedback: str,
+        source: str = "pickle",
+        trigger_next: bool = True,
+    ) -> tuple[dict, dict | None]:
+        """팀장(피클 AI) 정정·추가 지시를 진행 중인 회의에 꽂는다.
+
+        * 항목은 `injected=True` · `source=pickle` · `status=done` 한 건으로 추가되고,
+          회의의 턴 수(`turn_index`)를 올리지 않는다.
+        * 대기 중인 턴이 있으면 중복 생성 없이 그것이 답해질 때 맥락에 포함된다.
+        * 대화가 쉬고 있으면(`trigger_next`) 다음 발언자를 한 턴 열어 준다. 그 차례가
+          제미나이·뮤즈면 호출부가 바로 답해 핑퐁이 다시 굴러간다.
+
+        Raises KeyError when the meeting is unknown, `MeetingStopped` after a stop.
+        """
+        text = (feedback or "").strip()
+        if not text:
+            raise ValueError("feedback is empty")
+        with self._lock:
+            turns = [
+                item for item in self._items if item.get("meeting_id") == meeting_id
+            ]
+            if not turns:
+                raise KeyError(meeting_id)
+            if self._is_stopped_locked(meeting_id):
+                raise MeetingStopped(meeting_id)
+            turns.sort(
+                key=lambda item: (item["created_at"], int(item.get("turn_index") or 1))
+            )
+            real = [item for item in turns if not item.get("injected")]
+            last = real[-1] if real else turns[-1]
+            raw_max = last.get("max_turns")
+            try:
+                max_turns = int(raw_max) if raw_max not in (None, "") else 1
+            except (TypeError, ValueError):
+                max_turns = 1
+
+            item = meeting.feedback_item(
+                meeting_id=meeting_id,
+                feedback=text,
+                topic=last.get("topic"),
+                turn_index=int(last.get("turn_index") or 1),
+                max_turns=max_turns,
+                source=source,
+                meeting_mode=last.get("meeting_mode"),
+            )
+            self._items.append(item)
+
+            follow_up = None
+            if (
+                trigger_next
+                and not self._has_pending_locked(meeting_id)
+                and meeting.has_more_turns(last)
+            ):
+                follow_up = meeting.next_turn(last, (last.get("reply") or "").strip())
+                self._items.append(follow_up)
+
+            self._save_locked()
+            return dict(item), (dict(follow_up) if follow_up else None)
+
     def queue_next_turn(self, item_id: str) -> dict | None:
         """`awaiting_next_turn` 인 항목의 다음 턴을 만든다(간격 대기가 끝났을 때).
 
@@ -318,7 +450,11 @@ class Store:
                 "unlimited": meeting.is_unlimited(max_turns),
                 "turn_index": int(last.get("turn_index") or 1),
                 "turn_interval_sec": int(last.get("turn_interval_sec") or 0),
-                "turns_completed": sum(1 for item in turns if item["status"] == "done"),
+                "turns_completed": sum(
+                    1
+                    for item in turns
+                    if item["status"] == "done" and not item.get("injected")
+                ),
                 "cancelled_pending": cancelled,
                 "already_stopped": already_stopped,
                 "stopped_at": stopped_at,
@@ -467,6 +603,7 @@ class Store:
         normalised["acked"] = bool(normalised.get("acked"))
         normalised["awaiting_next_turn"] = bool(normalised.get("awaiting_next_turn"))
         normalised["meeting_stopped"] = bool(normalised.get("meeting_stopped"))
+        normalised["injected"] = bool(normalised.get("injected"))
         status = normalised.get("status")
         normalised["status"] = status if status in STATUSES else "pending"
         return normalised

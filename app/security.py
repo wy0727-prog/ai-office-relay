@@ -93,6 +93,30 @@ def build_auth(settings: Settings):
     return require_auth
 
 
+def build_api_key_auth(settings: Settings):
+    """FastAPI dependency: `X-API-Key` 만 받는다(기계용 엔드포인트).
+
+    대시보드 세션 토큰으로는 통과하지 않는다 — 팀장 피드백 주입(`/inject`)처럼
+    피클 AI 만 부르는 자리에 쓴다.
+    """
+
+    def require_api_key(request: Request) -> Caller:
+        api_key = request.headers.get("x-api-key", "")
+        if (
+            settings.shared_key
+            and api_key
+            and hmac.compare_digest(api_key, settings.shared_key)
+        ):
+            return Caller(kind="api_key")
+        raise HTTPException(
+            status_code=401,
+            detail="X-API-Key required",
+            headers={"WWW-Authenticate": "X-API-Key"},
+        )
+
+    return require_api_key
+
+
 class RateLimiter:
     """Sliding one-minute window per caller key."""
 

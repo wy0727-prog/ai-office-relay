@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""메타 뮤즈용 릴레이 도우미 (signal · pending · reply · feed).
+"""메타 뮤즈·피클용 릴레이 도우미 (signal · pending · reply · feed · inject).
 
 키는 환경변수에서만 읽습니다. 명령줄 인자나 파일로 키를 넘기지 마세요.
 
@@ -9,6 +9,7 @@
     python muse_relay.py pending --for-agent muse
     python muse_relay.py reply <item_id> "답변 본문"
     python muse_relay.py feed --limit 20
+    python muse_relay.py inject <meeting_id> "팀장 정정·추가 지시"
 
 종료 코드: 0 성공, 1 설정 오류, 2 요청 실패.
 """
@@ -76,6 +77,16 @@ def main(argv: list[str] | None = None) -> int:
     reply.add_argument("text")
     feed = sub.add_parser("feed", help="채팅방 피드 읽기(읽기 전용)")
     feed.add_argument("--limit", type=int, default=20)
+    inject = sub.add_parser(
+        "inject", help="진행 중인 회의에 팀장(피클) 정정·추가 지시 넣기"
+    )
+    inject.add_argument("meeting_id")
+    inject.add_argument("feedback")
+    inject.add_argument(
+        "--no-trigger",
+        action="store_true",
+        help="대화가 쉬고 있어도 다음 턴을 열지 않고 기록만 남긴다",
+    )
     args = parser.parse_args(argv)
 
     base, key = _settings()
@@ -136,6 +147,38 @@ def main(argv: list[str] | None = None) -> int:
                 client, "GET", "/api/agent-chat/feed", params={"limit": args.limit}
             )
             print(json.dumps(response.json(), ensure_ascii=False, indent=2))
+            return 0
+
+        if args.command == "inject":
+            response = _request(
+                client,
+                "POST",
+                f"/api/muse-chat/meetings/{args.meeting_id}/inject",
+                json={
+                    "feedback": args.feedback,
+                    "trigger_next": not args.no_trigger,
+                },
+            )
+            body = response.json()
+            print(json.dumps(body, ensure_ascii=False, indent=2))
+            if response.status_code == 404:
+                print("없는 회의 id입니다.", file=sys.stderr)
+                return 2
+            if response.status_code == 409:
+                print("이미 끝난(중지된) 회의입니다.", file=sys.stderr)
+                return 2
+            nxt = body.get("triggered_next_item")
+            if nxt:
+                print(
+                    f"→ 다음 턴 {nxt['turn_index']}/{nxt['max_turns']} "
+                    f"({nxt['source']}) 생성",
+                    file=sys.stderr,
+                )
+            else:
+                print(
+                    f"→ 피드백 저장(대기 턴 {body.get('pending_turns', 0)}건의 맥락에 반영)",
+                    file=sys.stderr,
+                )
             return 0
 
     return 0

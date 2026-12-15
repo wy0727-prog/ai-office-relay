@@ -43,3 +43,7 @@ services:
         value: "20"
       - key: MUSE_AUTO_REPLY
         value: "1"
+      - key: GEMINI_MUSE_MAX_CHAIN
+        value: "10"
+      - key: GEMINI_MUSE_PAUSE_SEC
+        value: "5"
