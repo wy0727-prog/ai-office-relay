@@ -26,7 +26,7 @@ ai-office-relay/
 │   ├── muse_client.py   # 뮤즈 페르소나(같은 키·같은 모델, 다른 system 프롬프트)
 │   ├── store.py         # 상태 JSON 저장(원자적 쓰기·100건 유지·Gist 백업)
 │   └── util.py
-├── tests/               # pytest 161개
+├── tests/               # pytest 162개
 ├── muse_relay.py        # 뮤즈·피클용 도우미(signal·pending·reply·feed·inject)
 ├── pickle_check.sh.example  # 피클 5분 확인용 check.sh 예시
 ├── requirements.txt · requirements-dev.txt · pytest.ini
@@ -55,7 +55,7 @@ DEV_STATIC_DIR=../ai-office-web uvicorn app.main:app --reload --port 8000
 ## 3. 테스트
 
 ```bash
-python -m pytest          # 161 passed
+python -m pytest          # 162 passed
 ```
 
 검증하는 것:
