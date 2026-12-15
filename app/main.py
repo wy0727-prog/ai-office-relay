@@ -23,7 +23,7 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-from . import gemini_client, google_auth, meeting
+from . import gemini_client, google_auth, meeting, muse_client
 from .config import Settings
 from .security import RateLimiter, build_auth, make_session_token
 from .store import Store
@@ -74,6 +74,13 @@ class ReplyRequest(BaseModel):
     reply: str = Field(min_length=1, max_length=8000)
 
 
+class AutoAnswerRequest(BaseModel):
+    """서버가 대신 답할 차례(뮤즈·제미나이)가 쌓여 있을 때 수동으로 돌리는 트리거."""
+
+    ids: list[str] | None = None
+    limit: int = Field(default=10, ge=1, le=30)
+
+
 class AckRequest(BaseModel):
     id: str | None = Field(default=None, max_length=64)
     ids: list[str] | None = None
@@ -102,7 +109,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app = FastAPI(
         title="AI Office Relay",
-        version="1.1.0",
+        version="1.2.0",
         description="비서실 지시 · 메타 뮤즈 · 피클 AI · 제미나이 자동 회의 중계 서버",
     )
     app.state.settings = settings
@@ -145,9 +152,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {
             "ok": True,
             "service": "ai-office-relay",
+            "version": app.version,
             "configured": settings.configured,
             "gemini_configured": settings.gemini_configured,
             "gemini_model": settings.gemini_model,
+            "muse_configured": settings.muse_configured,
+            "muse_auto_reply": settings.muse_auto_reply,
             "time": now_iso(),
         }
 
@@ -211,9 +221,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "expires_in": settings.session_hours * 3600,
         }
 
-    # -------------------------------------------------------- 제미나이 자동 응답
+    # --------------------------------------------------- 서버 자동 응답(뮤즈·제미나이)
     def _context_for(item: dict) -> str:
-        """제미나이에게 넘길 맥락 — 회의면 지난 턴 전부, 단건이면 최근 대화 몇 건."""
+        """자동 응답에게 넘길 맥락 — 회의면 지난 턴 전부, 단건이면 최근 대화 몇 건."""
         lines: list[str] = []
         if item.get("meeting_id"):
             for turn in store.meeting_history(item["meeting_id"], limit=12):
@@ -241,29 +251,64 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 )
         return "\n".join(lines)
 
-    def _auto_answer_gemini(item_id: str) -> None:
-        """`source=gemini` 항목을 서버가 직접 답하고, 다음 턴도 제미나이면 이어서 답한다."""
+    def _auto_persona(source: str | None) -> str | None:
+        """서버가 대신 답할 수 있는 자리인지 → 'muse' | 'gemini' | None."""
+        if source == "gemini":
+            # 키가 없어도 제미나이 몫은 "키가 없다" 안내로 닫아 둔다(예전 그대로).
+            return "gemini"
+        if source in ("agent-room", "web"):
+            # 키가 없거나 MUSE_AUTO_REPLY=0 이면 예전처럼 pending 으로 남겨
+            # 외부 뮤즈 앱이 집어 갈 수 있게 둔다.
+            return "muse" if settings.muse_answers else None
+        return None  # pickle 차례는 피클이 5분 주기로 집어 간다
+
+    # 다음 턴도 서버 몫일 때만 이어서 답한다. 회의는 max_turns 에서 끝나므로
+    # 이 재귀는 턴 수를 넘어설 수 없고, 혹시 모를 반복을 막는 상한을 둔다.
+    AUTO_ANSWER_MAX_CHAIN = 6
+
+    def _answer_as(persona: str, item: dict) -> tuple[str, str | None]:
+        context = _context_for(item)
+        message = item.get("message", "")
+        if persona == "muse":
+            response = muse_client.answer(settings, message, context)
+        else:
+            response = gemini_client.answer(settings, message, context)
+        return response.text, response.error
+
+    def _auto_answer(item_id: str, depth: int = 0) -> dict | None:
+        """`source` 가 서버 몫(뮤즈·제미나이)인 항목을 직접 답하고 다음 턴으로 넘긴다."""
+        if depth > AUTO_ANSWER_MAX_CHAIN:
+            return None
         try:
             item = store.get(item_id)
             if not item or item.get("status") == "done":
-                return
-            response = gemini_client.answer(
-                settings, item.get("message", ""), _context_for(item)
-            )
+                return None
+            persona = _auto_persona(item.get("source"))
+            if persona is None:
+                return None  # 응답 자격이 없으면 pending 으로 그대로 둔다
+            text, error = _answer_as(persona, item)
             try:
-                _, follow_up, duplicate = store.reply(item_id, response.text)
+                _, follow_up, duplicate = store.reply(item_id, text)
             except KeyError:
-                return
+                return None
             if duplicate:
-                return
-            if follow_up and follow_up.get("source") == "gemini":
-                _auto_answer_gemini(follow_up["id"])
+                return None
+            if follow_up and _auto_persona(follow_up.get("source")):
+                _auto_answer(follow_up["id"], depth + 1)
+            return {
+                "id": item_id,
+                "source": item.get("source"),
+                "persona": persona,
+                "ok": error is None,
+                "error": error,
+                "reply_preview": _clip(text, 200),
+            }
         except Exception:  # noqa: BLE001 - 자동 응답 실패가 요청을 깨지 않게
-            return
+            return None
 
     def _maybe_auto_answer(background: BackgroundTasks, item: dict) -> None:
-        if item.get("source") == "gemini":
-            background.add_task(_auto_answer_gemini, item["id"])
+        if _auto_persona(item.get("source")):
+            background.add_task(_auto_answer, item["id"])
 
     # -------------------------------------------------------------- muse-chat
     @app.post("/api/muse-chat/send")
@@ -290,7 +335,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "ok": True,
             "item": item,
             "meeting": meeting_payload,
-            "auto_answered": item.get("source") == "gemini",
+            "auto_answered": bool(_auto_persona(item.get("source"))),
         }
 
     @app.get("/api/muse-chat/signal")
@@ -349,6 +394,46 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "next_item": follow_up,
             "meeting_ended": bool(item.get("meeting_id"))
             and int(item["turn_index"]) >= int(item["max_turns"]),
+        }
+
+    @app.post("/api/muse-chat/auto-answer")
+    def auto_answer(
+        payload: AutoAnswerRequest | None = None,
+        caller=Depends(require_auth),
+    ):
+        """대기 중인 서버 몫(뮤즈·제미나이) 항목을 지금 바로 답한다(수동 트리거).
+
+        배포 전에 멈춰 있던 pending 을 정리하거나, 외부 앱이 끊긴 뒤 남은
+        항목을 마무리할 때 쓴다. 각 단계는 동기로 돌기 때문에 응답에는 결과만 담긴다.
+        """
+        payload = payload or AutoAnswerRequest()
+        limit = payload.limit
+        answered: list[dict] = []
+        seen: set[str] = set()
+        if payload.ids:
+            targets = list(dict.fromkeys(payload.ids))
+        else:
+            targets = [
+                item["id"]
+                for item in store.pending()
+                if _auto_persona(item.get("source"))
+            ][:limit]
+        for item_id in targets:
+            if item_id in seen:
+                continue
+            seen.add(item_id)
+            result = _auto_answer(item_id)
+            if result:
+                answered.append(result)
+        remaining = [
+            item for item in store.pending() if _auto_persona(item.get("source"))
+        ]
+        return {
+            "ok": True,
+            "answered": answered,
+            "answered_count": len(answered),
+            "remaining_auto_pending": len(remaining),
+            "server_time": now_iso(),
         }
 
     @app.get("/api/muse-chat/replies")

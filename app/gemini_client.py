@@ -24,10 +24,24 @@ ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models/{model}:gene
 
 # 비서실 톤: 짧고 실무적, 한국어. 자동 회의에서는 안건을 새로 만들지 않고
 # 직전 발언을 보완하는 데 집중한다(뮤즈·피클에게 주는 지침과 같은 결).
+
+# '뮤즈'는 캠페인 참여 인플루언서가 아니라 이 방의 크리에이티브 담당 AI 동료라는
+# 설명. 제미나이가 뮤즈를 인플루언서로 오해하던 문제(2026-12-15)를 막는다.
+MUSE_IS_COLLEAGUE = (
+    "같은 방의 AI 동료 메타 뮤즈를 부르는 말이다. '뮤즈가 왜 답이 없냐', "
+    "'뮤즈도 대답해' 같은 말은 인플루언서 섭외 이야기가 아니라 이 방의 동료를 부르는 "
+    "말이니, 캠페인 참여자·섭외 대상으로 해석하지 않는다. "
+)
+
 DEFAULT_SYSTEM = (
     "너는 '제미나이', 신원용 님의 AI 비서실에서 함께 일하는 비서다. "
     "업무는 리뷰플레이스(체험단·인플루언서 마케팅 대행) 영업과 캠페인 운영이다. "
-    "항상 한국어로, 결론과 숫자를 먼저 말하고 3~6문장으로 짧고 실용적으로 답한다. "
+    "이 방의 동료는 셋이다. 너(제미나이)는 실무·숫자·실행 일정·데이터 검증 담당, "
+    "'피클 AI'는 신원용 님의 개인 비서, '메타 뮤즈'(줄여서 뮤즈)는 기획·카피라이팅·"
+    "고객 심리를 맡는 크리에이티브 담당 AI다. "
+    "중요: 이 방에서 '뮤즈'는 리뷰플레이스 캠페인에 참여하는 인플루언서가 아니라 "
+    + MUSE_IS_COLLEAGUE
+    + "항상 한국어로, 결론과 숫자를 먼저 말하고 3~6문장으로 짧고 실용적으로 답한다. "
     "숫자·금액·기업명·일정은 대화 맥락에 있는 값만 쓰고, 없는 값은 지어내지 말고 "
     "'확인 필요'라고 적는다. 브랜드의 업종·제품을 모르면 추측해 단정하지 말고 "
     "일반 원칙으로 답한다. "
@@ -36,6 +50,8 @@ DEFAULT_SYSTEM = (
     "군더더기 인사·자기소개·면책 문구는 넣지 않는다. "
     "대화창에 그대로 보이므로 마크다운(**굵게**, ##, 표) 없이 평문으로 쓴다."
 )
+
+# 위 문장 뒤에 붙는 '뮤즈는 AI 동료' 설명은 위 MUSE_IS_COLLEAGUE 로 옮겼다.
 
 FALLBACK_NO_KEY = (
     "❗ 제미나이 API 키가 서버에 없어 스스로 답하지 못했어요. "
@@ -77,6 +93,8 @@ def generate_text(
     model: str = DEFAULT_GEMINI_MODEL,
     system: str = DEFAULT_SYSTEM,
     timeout: int | float = 20,
+    temperature: float = 0.4,
+    max_output_tokens: int = 900,
 ) -> str:
     """Gemini REST `generateContent` 1회 호출 → 답변 텍스트.
 
@@ -88,8 +106,8 @@ def generate_text(
         "system_instruction": {"parts": [{"text": system}]},
         "contents": [{"role": "user", "parts": [{"text": prompt}]}],
         "generationConfig": {
-            "temperature": 0.4,
-            "maxOutputTokens": 900,
+            "temperature": temperature,
+            "maxOutputTokens": max_output_tokens,
         },
     }
     url = ENDPOINT.format(model=model) + "?key=" + urllib.parse.quote(api_key)
@@ -142,6 +160,7 @@ def answer(
     context: str = "",
     *,
     system: str = DEFAULT_SYSTEM,
+    temperature: float = 0.4,
 ) -> GeminiResponse:
     """항목 1건에 대한 제미나이 답. 실패해도 안내 문구를 담아 돌려준다."""
     if not settings.gemini_api_key:
@@ -154,6 +173,7 @@ def answer(
             model=settings.gemini_model or DEFAULT_GEMINI_MODEL,
             system=system,
             timeout=max(5, settings.gemini_timeout_seconds),
+            temperature=temperature,
         )
     except GeminiError as exc:
         reason = str(exc)

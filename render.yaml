@@ -37,3 +37,5 @@ services:
         value: gemini-3.5-flash-lite
       - key: GEMINI_TIMEOUT_SECONDS
         value: "20"
+      - key: MUSE_AUTO_REPLY
+        value: "1"

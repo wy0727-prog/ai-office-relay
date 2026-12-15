@@ -10,9 +10,17 @@ from .conftest import GEMINI_TEST_KEY
 
 
 def _mock_gemini(monkeypatch, *, text="제미나이 답변", calls=None, error=None):
-    def _fake(prompt, *, api_key, model, system, timeout):
+    def _fake(prompt, *, api_key, model, system, timeout, **extra):
         if calls is not None:
-            calls.append({"prompt": prompt, "api_key": api_key, "model": model, "system": system})
+            calls.append(
+                {
+                    "prompt": prompt,
+                    "api_key": api_key,
+                    "model": model,
+                    "system": system,
+                    "temperature": extra.get("temperature"),
+                }
+            )
         if error is not None:
             raise gemini_client.GeminiError(error)
         return text
@@ -149,8 +157,9 @@ def test_pickle_gemini_meeting_runs_two_speakers(make_client, headers, monkeypat
 
 
 def test_all_mode_rotates_gemini_pickle_muse(make_client, headers, monkeypatch):
+    """all 모드: 제미나이·뮤즈 둘 다 서버가 답하고, 피클 차례에서만 대기한다."""
     calls: list[dict] = []
-    _mock_gemini(monkeypatch, text="제미나이 의견", calls=calls)
+    _mock_gemini(monkeypatch, text="자동 응답", calls=calls)
     with make_client(gemini_api_key=GEMINI_TEST_KEY) as client:
         body = _send(
             client, headers, message="3인 회의", meeting_turns=6, meeting_mode="all"
@@ -160,23 +169,39 @@ def test_all_mode_rotates_gemini_pickle_muse(make_client, headers, monkeypatch):
 
         items = _feed(client, headers, meeting_id)
         assert [item["source"] for item in items] == ["gemini", "pickle"]
-        # 2턴(피클) → 3턴(메타 뮤즈) → 4턴(제미나이, 자동) …
+        assert items[1]["status"] == "pending"
+
+        # 2턴(피클) → 3턴(메타 뮤즈, 자동) → 4턴(제미나이, 자동) → 5턴(피클)
         _reply(client, headers, items[1]["id"], "피클 의견")
         items = _feed(client, headers, meeting_id)
-        assert [item["source"] for item in items] == ["gemini", "pickle", "agent-room"]
-        _reply(client, headers, items[2]["id"], "뮤즈 의견")
-        items = _feed(client, headers, meeting_id)
-        assert [item["source"] for item in items][-2:] == ["gemini", "pickle"]
+        assert [item["source"] for item in items] == [
+            "gemini",
+            "pickle",
+            "agent-room",
+            "gemini",
+            "pickle",
+        ]
+        assert items[2]["status"] == "done"  # 3턴 뮤즈 자동 응답
+        assert items[2]["reply"] == "자동 응답"
         assert items[3]["status"] == "done"  # 4턴 제미나이 자동 응답
-        assert "뮤즈 의견" in calls[-1]["prompt"]
+        assert items[4]["status"] == "pending"  # 5턴은 피클 몫
+        # 뮤즈 호출에는 '뮤즈' 페르소나가, 제미나이 호출에는 '제미나이' 페르소나가 간다.
+        # (제미나이 프롬프트에도 '뮤즈는 AI 동료' 설명이 들어가므로 첫 문장으로 가른다.)
+        muse_calls = [call for call in calls if call["system"].startswith("너는 '뮤즈'")]
+        gemini_calls = [call for call in calls if call["system"].startswith("너는 '제미나이'")]
+        assert len(muse_calls) == 1 and len(gemini_calls) == 2
+        assert "피클 의견" in muse_calls[0]["prompt"]
 
-        _reply(client, headers, items[4]["id"], "피클 5턴")
+        # 5턴 피클 → 6턴(뮤즈, 자동) → 회의 종료(max_turns=6)
+        end = _reply(client, headers, items[4]["id"], "피클 5턴")
+        assert end.status_code == 200
         items = _feed(client, headers, meeting_id)
-        assert [item["source"] for item in items][-1] == "agent-room"
-        end = _reply(client, headers, items[-1]["id"], "뮤즈 마지막")
-        assert end.json()["meeting_ended"] is True
+        assert len(items) == 6  # max_turns 를 넘겨 생기지 않는다
+        assert items[-1]["source"] == "agent-room"
+        assert items[-1]["status"] == "done"  # 마지막 턴도 서버가 답해 끝냈다
+        assert client.get("/api/muse-chat/pending", headers=headers).json()["count"] == 0
 
-    assert len(calls) == 2
+    assert len(calls) == 4  # 제미나이 1·4턴 + 뮤즈 3·6턴
 
 
 def test_default_mode_keeps_old_muse_pickle_behaviour(client, headers, monkeypatch):

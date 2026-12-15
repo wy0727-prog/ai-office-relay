@@ -33,6 +33,13 @@ def _int(value: str | None, default: int) -> int:
         return default
 
 
+def _flag(value: str | None, default: bool) -> bool:
+    """환경변수 불리언. 비어 있으면 기본값, '0/off/false/no' 만 끔."""
+    if value is None or not str(value).strip():
+        return default
+    return str(value).strip().lower() not in ("0", "false", "no", "off")
+
+
 @dataclass
 class Settings:
     shared_key: str = ""
@@ -49,6 +56,9 @@ class Settings:
     gemini_api_key: str = ""
     gemini_model: str = DEFAULT_GEMINI_MODEL
     gemini_timeout_seconds: int = 20
+    # 뮤즈 자리를 서버가 대신 답할지. 외부 뮤즈 앱을 다시 붙일 때는
+    # MUSE_AUTO_REPLY=0 으로 두면 예전처럼 pending 으로 남는다.
+    muse_auto_reply: bool = True
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -71,6 +81,7 @@ class Settings:
                 os.environ.get("GEMINI_MODEL", "").strip() or DEFAULT_GEMINI_MODEL
             ),
             gemini_timeout_seconds=_int(os.environ.get("GEMINI_TIMEOUT_SECONDS"), 20),
+            muse_auto_reply=_flag(os.environ.get("MUSE_AUTO_REPLY"), True),
         )
 
     @property
@@ -89,3 +100,13 @@ class Settings:
     def gemini_configured(self) -> bool:
         """True when the server can answer as 제미나이 by itself."""
         return bool(self.gemini_api_key)
+
+    @property
+    def muse_configured(self) -> bool:
+        """True when the server holds the key 뮤즈 응답에 쓴다(제미나이와 같은 키)."""
+        return bool(self.gemini_api_key)
+
+    @property
+    def muse_answers(self) -> bool:
+        """True when the server answers the 뮤즈 자리 itself."""
+        return self.muse_configured and self.muse_auto_reply
