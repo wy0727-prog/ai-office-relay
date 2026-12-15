@@ -30,7 +30,8 @@ def test_state_file_is_valid_json_after_each_write(tmp_path):
     store = Store(str(path), max_items=100)
     store.create_send("상태 저장 확인")
     data = json.loads(path.read_text(encoding="utf-8"))
-    assert data["version"] == 1
+    assert data["version"] == 2
+    assert data["stopped_meetings"] == {}
     assert len(data["items"]) == 1
     assert data["items"][0]["message"] == "상태 저장 확인"
 
@@ -170,3 +171,83 @@ def test_store_tolerates_a_corrupt_state_file(tmp_path):
     assert store.items() == []
     store.create_send("복구")
     assert json.loads(path.read_text(encoding="utf-8"))["items"][0]["message"] == "복구"
+
+
+# ── 무제한 · 종료 · 턴 간격 (store 수준) ────────────────────────────
+
+
+def test_unlimited_meeting_needs_next_turn_forever(tmp_path):
+    store = Store(str(tmp_path / "state.json"))
+    item = store.create_send("무제한", meeting_turns=0)
+    assert item["max_turns"] == 0
+    assert item["turns_left"] == -1
+    assert meeting.has_more_turns(item) is True
+    assert meeting.is_unlimited(item["max_turns"]) is True
+
+    done, follow_up, _ = store.reply(item["id"], "첫 답")
+    assert follow_up is not None
+    assert meeting.has_more_turns(follow_up) is True
+    assert meeting.is_unlimited(follow_up["max_turns"]) is True
+
+
+def test_stop_meeting_blocks_the_next_turn_and_persists(tmp_path):
+    path = tmp_path / "state.json"
+    store = Store(str(path))
+    item = store.create_send("멈출 회의", meeting_turns=0)
+    result = store.stop_meeting(item["meeting_id"])
+    assert result["cancelled_pending"] == 1
+    assert result["unlimited"] is True
+
+    late, follow_up, duplicate = store.reply(item["id"], "늦은 답")
+    assert duplicate is False
+    assert follow_up is None
+    assert late["status"] == "done"
+    assert late["meeting_stopped"] is True
+
+    # 재시작해도 중지 상태가 남아 다음 턴을 만들지 않는다.
+    reloaded = Store(str(path))
+    assert reloaded.is_meeting_stopped(item["meeting_id"]) is True
+    assert all(entry["meeting_stopped"] for entry in reloaded.items())
+
+
+def test_stop_unknown_meeting_raises(tmp_path):
+    store = Store(str(tmp_path / "state.json"))
+    with pytest.raises(KeyError):
+        store.stop_meeting("nope")
+
+
+def test_queue_next_turn_needs_a_waiting_item(tmp_path):
+    store = Store(str(tmp_path / "state.json"))
+    item = store.create_send("간격", meeting_turns=4, turn_interval_sec=60)
+    assert store.queue_next_turn(item["id"]) is None  # 아직 답변 전
+
+    done, follow_up, _ = store.reply(item["id"], "답")
+    assert follow_up is None
+    assert done["awaiting_next_turn"] is True
+    assert done["next_turn_due_at"]
+
+    created = store.queue_next_turn(item["id"])
+    assert created is not None
+    assert created["turn_index"] == 2
+    assert created["turn_interval_sec"] == 60
+    assert created["status"] == "pending"
+    # 한 번만 만들어진다.
+    assert store.queue_next_turn(item["id"]) is None
+
+
+def test_queue_next_turn_is_dropped_after_stop(tmp_path):
+    store = Store(str(tmp_path / "state.json"))
+    item = store.create_send("간격", meeting_turns=0, turn_interval_sec=60)
+    store.reply(item["id"], "답")
+    store.stop_meeting(item["meeting_id"])
+    assert store.queue_next_turn(item["id"]) is None
+    assert store.pending() == []
+
+
+def test_seconds_until_reads_the_due_time(tmp_path):
+    from app.store import due_at_in, seconds_until
+
+    assert seconds_until(due_at_in(0)) <= 0.1
+    assert 55 < seconds_until(due_at_in(60)) <= 60.1
+    assert seconds_until(None) == 0.0
+    assert seconds_until("not-a-date") == 0.0

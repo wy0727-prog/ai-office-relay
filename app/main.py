@@ -25,9 +25,27 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from . import gemini_client, google_auth, meeting, muse_client
 from .config import Settings
+from .scheduler import TurnScheduler
 from .security import RateLimiter, build_auth, make_session_token
-from .store import Store
+from .store import Store, seconds_until
 from .util import now_iso
+
+
+
+def schedule_delay(item: dict) -> float:
+    """`next_turn_due_at` 까지 남은 초. 테스트는 이 함수를 줄여 대기 시간을 없댄다."""
+    return seconds_until(item.get("next_turn_due_at"))
+
+
+def _meeting_ended(item: dict) -> bool:
+    """이 답변 뒤로 그 회의가 더 열리지 않는가."""
+    if not item.get("meeting_id"):
+        return False
+    if item.get("meeting_stopped"):
+        return True
+    if item.get("awaiting_next_turn"):
+        return False  # 간격 대기 중 — 다음 턴이 아직 남아 있다
+    return not meeting.has_more_turns(item)
 
 
 def _clip(text: str, limit: int = 400) -> str:
@@ -47,11 +65,14 @@ class GoogleLoginRequest(BaseModel):
 class SendRequest(BaseModel):
     message: str = Field(min_length=1, max_length=4000)
     target: Literal["muse", "pickle", "gemini"] = "muse"
-    meeting_turns: int = Field(default=1, ge=1, le=10)
+    # 0 = 무제한 회의(수동 종료 전까지), 1 = 단건 질의, 2~50 = 그 턴 수만큼.
+    meeting_turns: int = Field(default=1, ge=0, le=50)
     topic: str | None = Field(default=None, max_length=500)
     # 회의 참여 구성. API 기본값은 기존 동작(뮤즈+피클)을 유지하고,
     # 웹 화면은 항상 명시로 보낸다(기본 선택 pickle_gemini).
     meeting_mode: Literal["muse_pickle", "pickle_gemini", "all"] = "muse_pickle"
+    # 리터럴로 받아 두면 허용값 밖은 자동으로 422가 된다.
+    turn_interval_sec: Literal[0, 60, 180, 300, 600] = 0
 
     @field_validator("message")
     @classmethod
@@ -106,15 +127,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     limiter = RateLimiter(settings.rate_limit_per_minute)
     require_auth = build_auth(settings)
+    scheduler = TurnScheduler()
 
     app = FastAPI(
         title="AI Office Relay",
-        version="1.2.0",
+        version="1.3.0",
         description="비서실 지시 · 메타 뮤즈 · 피클 AI · 제미나이 자동 회의 중계 서버",
     )
     app.state.settings = settings
     app.state.store = store
     app.state.limiter = limiter
+    app.state.scheduler = scheduler
 
     origins = ["*"] if "*" in settings.allowed_origins else settings.allowed_origins
     app.add_middleware(
@@ -275,6 +298,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             response = gemini_client.answer(settings, message, context)
         return response.text, response.error
 
+    def _queue_if_scheduled(item: dict) -> None:
+        """턴 간격 대기가 걸린 항목이면, 그 시간이 지난 뒤 다음 턴을 만들게 예약한다."""
+        if not item.get("awaiting_next_turn"):
+            return
+        key = TurnScheduler.key(item.get("meeting_id") or "", item["id"])
+        scheduler.schedule(
+            key,
+            schedule_delay(item),
+            lambda item_id=item["id"]: _deferred_next_turn(item_id),
+        )
+
+    def _deferred_next_turn(item_id: str) -> None:
+        follow_up = store.queue_next_turn(item_id)
+        if not follow_up:
+            return  # 중지됐거나 이미 다음 턴이 있음
+        if _auto_persona(follow_up.get("source")):
+            _auto_answer(follow_up["id"])
+
     def _auto_answer(item_id: str, depth: int = 0) -> dict | None:
         """`source` 가 서버 몫(뮤즈·제미나이)인 항목을 직접 답하고 다음 턴으로 넘긴다."""
         if depth > AUTO_ANSWER_MAX_CHAIN:
@@ -288,13 +329,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 return None  # 응답 자격이 없으면 pending 으로 그대로 둔다
             text, error = _answer_as(persona, item)
             try:
-                _, follow_up, duplicate = store.reply(item_id, text)
+                done_item, follow_up, duplicate = store.reply(item_id, text)
             except KeyError:
                 return None
             if duplicate:
                 return None
             if follow_up and _auto_persona(follow_up.get("source")):
                 _auto_answer(follow_up["id"], depth + 1)
+            else:
+                _queue_if_scheduled(done_item)
             return {
                 "id": item_id,
                 "source": item.get("source"),
@@ -319,6 +362,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             meeting_turns=payload.meeting_turns,
             topic=payload.topic,
             meeting_mode=payload.meeting_mode,
+            turn_interval_sec=payload.turn_interval_sec,
         )
         _maybe_auto_answer(background, item)
         meeting_payload = None
@@ -327,9 +371,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "id": item["meeting_id"],
                 "topic": item["topic"],
                 "max_turns": item["max_turns"],
+                "unlimited": meeting.is_unlimited(item["max_turns"]),
                 "turn_index": item["turn_index"],
                 "turns_left": item["turns_left"],
                 "mode": item.get("meeting_mode"),
+                "turn_interval_sec": item.get("turn_interval_sec") or 0,
+                "stopped": False,
             }
         return {
             "ok": True,
@@ -387,14 +434,46 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
         if follow_up:
             _maybe_auto_answer(background, follow_up)
+        else:
+            _queue_if_scheduled(item)
+        scheduled = None
+        if item.get("awaiting_next_turn"):
+            scheduled = {
+                "in_sec": int(item.get("turn_interval_sec") or 0),
+                "due_at": item.get("next_turn_due_at"),
+            }
         return {
             "ok": True,
             "duplicate": False,
             "item": item,
             "next_item": follow_up,
-            "meeting_ended": bool(item.get("meeting_id"))
-            and int(item["turn_index"]) >= int(item["max_turns"]),
+            "next_turn_scheduled": scheduled,
+            "turn_interval_sec": int(item.get("turn_interval_sec") or 0),
+            "meeting_ended": _meeting_ended(item),
         }
+
+    @app.post("/api/muse-chat/meetings/{meeting_id}/stop")
+    def stop_meeting(meeting_id: str, caller=Depends(require_auth)):
+        """진행 중인 회의를 지금 끝낸다(Dashboard `🛑 회의 종료`).
+
+        대기 중(pending)이던 턴은 `stopped` 로 정리되고, 턴 간격으로 예약된 다음
+        발언도 함께 취소된다. 같은 회의에 다시 호출해도 안전하다(200·idempotent).
+        """
+        cancelled_timers = scheduler.cancel_meeting(meeting_id)
+        try:
+            result = store.stop_meeting(meeting_id)
+        except KeyError:
+            return JSONResponse(
+                status_code=404,
+                content={
+                    "ok": False,
+                    "detail": "unknown meeting id",
+                    "meeting_id": meeting_id,
+                },
+            )
+        result.pop("items", None)
+        result["cancelled_scheduled"] = cancelled_timers
+        return {"ok": True, **result, "server_time": now_iso()}
 
     @app.post("/api/muse-chat/auto-answer")
     def auto_answer(

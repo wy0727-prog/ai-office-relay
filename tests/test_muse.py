@@ -102,7 +102,7 @@ def test_health_reports_muse_without_leaking_key(make_client):
         health = client.get("/health").json()
         assert health["muse_configured"] is True
         assert health["muse_auto_reply"] is True
-        assert health["version"] == "1.2.0"
+        assert health["version"] == "1.3.0"
         assert GEMINI_TEST_KEY not in str(health)
 
 

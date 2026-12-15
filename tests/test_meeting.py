@@ -44,9 +44,12 @@ def test_meeting_first_turn_is_agent_room(client, headers):
         "id": item["meeting_id"],
         "topic": "체험단 캠페인 방향",
         "max_turns": 4,
+        "unlimited": False,
         "turn_index": 1,
         "turns_left": 3,
         "mode": "muse_pickle",
+        "turn_interval_sec": 0,
+        "stopped": False,
     }
 
 
@@ -130,7 +133,7 @@ def test_meeting_length_matches_choice(client, headers, max_turns):
     assert produced == max_turns
 
 
-@pytest.mark.parametrize("bad", [0, -1, 11, 99])
+@pytest.mark.parametrize("bad", [-1, -10, 51, 99])
 def test_meeting_turns_out_of_range_returns_422(client, headers, bad):
     response = _send(client, headers, message="범위 밖", meeting_turns=bad)
     assert response.status_code == 422
@@ -138,7 +141,10 @@ def test_meeting_turns_out_of_range_returns_422(client, headers, bad):
 
 def test_meeting_turns_lower_bound_is_accepted(client, headers):
     assert _send(client, headers, message="1턴", meeting_turns=1).status_code == 200
+    assert _send(client, headers, message="0턴=무제한", meeting_turns=0).status_code == 200
     assert _send(client, headers, message="10턴", meeting_turns=10).status_code == 200
+    assert _send(client, headers, message="20턴", meeting_turns=20).status_code == 200
+    assert _send(client, headers, message="50턴", meeting_turns=50).status_code == 200
 
 
 def test_duplicate_reply_is_blocked_and_adds_no_turn(client, headers):

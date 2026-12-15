@@ -12,7 +12,14 @@ The order depends on `meeting_mode`:
 연결되지 않아도 바로 2인 자동 회의가 돌아간다.
 
 The chain stops when `turn_index` reaches `max_turns`, so the number of turns a
-meeting can ever produce is bounded by `max_turns` (1–10).
+meeting can ever produce is bounded by `max_turns` (2–50). `max_turns = 0` means
+**무제한**: the chain keeps queueing turns until the meeting is stopped with
+`POST /api/muse-chat/meetings/{id}/stop` (header `[자동 회의 n/∞]`).
+
+`turn_interval_sec` (0·60·180·300·600) puts a pause between turns: the reply is
+saved at once, but the next turn is created only after that many seconds
+(`awaiting_next_turn` + `next_turn_due_at` on the answered item), and a stop in
+between cancels it.
 """
 
 from __future__ import annotations
@@ -50,11 +57,27 @@ def normalise_mode(mode: str | None) -> str:
     return mode if mode in MEETING_ORDER else DEFAULT_MEETING_MODE
 
 
+# `meeting_turns=0` 은 무제한 회의(수동 종료 전까지 계속)를 뜻한다.
+UNLIMITED_TURNS = 0
+
+
+def is_unlimited(max_turns: int | str | None) -> bool:
+    """`max_turns` 가 무제한(0)인지."""
+    try:
+        return int(max_turns or 0) == UNLIMITED_TURNS
+    except (TypeError, ValueError):
+        return False
+
+
+def turns_label(max_turns: int | str | None) -> str:
+    return "∞" if is_unlimited(max_turns) else str(int(max_turns or 1))
+
+
 def header(turn_index: int, max_turns: int, topic: str) -> str:
-    return f"[자동 회의 {turn_index}/{max_turns}] {topic}"
+    return f"[자동 회의 {turn_index}/{turns_label(max_turns)}] {topic}"
 
 
-HEADER_RE = re.compile(r"^\[자동 회의 (\d+)/(\d+)\]\s*(.*)$", re.DOTALL | re.MULTILINE)
+HEADER_RE = re.compile(r"^\[자동 회의 (\d+)/(\d+|∞)\]\s*(.*)$", re.DOTALL | re.MULTILINE)
 
 
 def _base_item(
@@ -66,6 +89,7 @@ def _base_item(
     turn_index: int,
     max_turns: int,
     meeting_mode: str | None = None,
+    turn_interval_sec: int = 0,
 ) -> dict:
     created_at = now_iso()
     return {
@@ -81,8 +105,15 @@ def _base_item(
         "topic": topic,
         "turn_index": turn_index,
         "max_turns": max_turns,
-        "turns_left": max(0, max_turns - turn_index),
+        # 무제한 회의는 남은 턴이 없다(-1 = ∞).
+        "turns_left": -1 if is_unlimited(max_turns) else max(0, max_turns - turn_index),
         "meeting_mode": meeting_mode,
+        # 턴 사이 간격(초). 0이면 즉각, 60·180·300·600이면 그만큼 기다렸다가 다음 발언.
+        "turn_interval_sec": int(turn_interval_sec or 0),
+        "awaiting_next_turn": False,
+        "next_turn_due_at": None,
+        "meeting_stopped": False,
+        "stopped_at": None,
     }
 
 
@@ -93,6 +124,7 @@ def first_turn(
     meeting_turns: int = 1,
     topic: str | None = None,
     meeting_mode: str | None = None,
+    turn_interval_sec: int = 0,
 ) -> dict:
     """Build the item created by `/api/muse-chat/send`."""
     text = (message or "").strip()
@@ -101,7 +133,7 @@ def first_turn(
     meeting_turns = int(meeting_turns)
     mode = normalise_mode(meeting_mode)
 
-    if meeting_turns >= 2:
+    if is_unlimited(meeting_turns) or meeting_turns >= 2:
         agenda = (topic or text).strip()
         meeting_id = uuid.uuid4().hex[:10]
         body = header(1, meeting_turns, agenda)
@@ -115,6 +147,7 @@ def first_turn(
             turn_index=1,
             max_turns=meeting_turns,
             meeting_mode=mode,
+            turn_interval_sec=turn_interval_sec,
         )
 
     source = "muse" if target == "muse" else target
@@ -140,13 +173,23 @@ def next_source(source: str, meeting_mode: str | None = None) -> str:
     return "pickle" if source in MUSE_SOURCES else "agent-room"
 
 
-def needs_next_turn(item: dict) -> bool:
-    """True only for a meeting item that still has turns left."""
+def has_more_turns(item: dict) -> bool:
+    """다음 턴을 만들 수 있는가.
+
+    무제한 회의(`max_turns == 0`)는 수동 종료 전까지 계속 `True` 다. 종료 여부는
+    회의 상태(Store)가 판단하므로 여기서는 턴 수만 본다.
+    """
     if not item.get("meeting_id"):
         return False
+    if is_unlimited(item.get("max_turns")):
+        return True
     max_turns = int(item.get("max_turns") or 1)
     turn_index = int(item.get("turn_index") or 1)
     return max_turns >= 2 and turn_index < max_turns
+
+
+# 옛 이름(기존 호출부·테스트 호환).
+needs_next_turn = has_more_turns
 
 
 def next_turn(previous: dict, previous_reply: str) -> dict:
@@ -172,6 +215,7 @@ def next_turn(previous: dict, previous_reply: str) -> dict:
         turn_index=turn_index,
         max_turns=max_turns,
         meeting_mode=mode,
+        turn_interval_sec=int(previous.get("turn_interval_sec") or 0),
     )
     item["previous_item_id"] = previous["id"]
     return item

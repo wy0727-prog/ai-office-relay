@@ -20,12 +20,13 @@ ai-office-relay/
 │   ├── config.py        # 환경변수 → Settings
 │   ├── security.py      # X-API-Key 검증 · 24시간 HMAC 세션 · 분당 제한
 │   ├── google_auth.py   # Google ID 토큰 검증(google-auth 또는 tokeninfo)
-│   ├── meeting.py       # 자동 회의 규칙(턴 순서·본문 인용)
+│   ├── meeting.py       # 자동 회의 규칙(턴 순서·본문 인용·무제한/턴 간격)
+│   ├── scheduler.py     # 턴 간격 지연 실행(중지 시 예약 취소)
 │   ├── gemini_client.py # 제미나이 REST 호출(urllib 만 사용, 실패는 한국어 안내문으로)
 │   ├── muse_client.py   # 뮤즈 페르소나(같은 키·같은 모델, 다른 system 프롬프트)
 │   ├── store.py         # 상태 JSON 저장(원자적 쓰기·100건 유지·Gist 백업)
 │   └── util.py
-├── tests/               # pytest 88개
+├── tests/               # pytest 120개
 ├── muse_relay.py        # 뮤즈용 도우미(signal·pending·reply·feed)
 ├── pickle_check.sh.example  # 피클 5분 확인용 check.sh 예시
 ├── requirements.txt · requirements-dev.txt · pytest.ini
@@ -54,7 +55,7 @@ DEV_STATIC_DIR=../ai-office-web uvicorn app.main:app --reload --port 8000
 ## 3. 테스트
 
 ```bash
-python -m pytest          # 88 passed
+python -m pytest          # 120 passed
 ```
 
 검증하는 것:
@@ -65,9 +66,11 @@ python -m pytest          # 88 passed
 | 세션 토큰 | 위조·만료·변조 서명 거부, 401 → 로그아웃 |
 | 공용 키 | 모든 기계용 엔드포인트에서 키 없음/오류 키 401, 키 비어 있으면 절대 통과 안 됨 |
 | 자동 회의 | 4턴 생성·종료, 2·6·8·10턴 길이, 세 모드 순서(muse_pickle·pickle_gemini·all), 직전 답변 인용, `turns_left=0` 종료 |
+| 무제한·종료 | `meeting_turns=0` → `[자동 회의 n/∞]`·`turns_left=-1`·12턴 넘게 계속, `POST /meetings/{id}/stop` 이 대기 턴 정리·늦은 답변 무시·idempotent·모르는 id 404·인증 401 |
+| 턴 간격 | `turn_interval_sec` 0·60·180·300·600 저장·이월, 90·601은 422, 0초는 즉시 다음 턴, 60초는 예약 후 도착(실측 60.2초), 간격 대기 중 stop 이면 예약 취소 |
 | 제미나이 | 단건 지시 즉시 응답, 4턴회의에서 제미나이 턴 자동 응답, 키 없음·API 오류 시 안내문(서버 생존), 맥락 전달, health 노출 |
 | 뮤즈 | `web`·`agent-room` 차례를 서버가 뮤즈 페르소나로 즉시 응답, 제미나이와 system 프롬프트가 실제로 다름, '뮤즈=AI 동료' 맥락이 제미나이 프롬프트에도 들어감, 피클 턴은 pending 유지, `MUSE_AUTO_REPLY=0`·키 없음이면 pending 유지, 세 모드 × 4·6·8·10턴 종료, 수동 트리거가 밀린 pending 정리 |
-| 무한루프 방지 | 같은 `/reply` 두 번째 호출 409·턴 추가 없음, 같은 `meeting_id`에 pending이 있으면 추가 생성 없음, `meeting_turns` 0·11·99 → 422 |
+| 무한루프 방지 | 같은 `/reply` 두 번째 호출 409·턴 추가 없음, 같은 `meeting_id`에 pending이 있으면 추가 생성 없음, `meeting_turns` -1·51·99 → 422 |
 | 저장 | 원자적 파일 쓰기(임시 파일 없음), 재시작 후 복원, 130건 → 100건 유지, pending·미확인 보존 |
 | 제한 | 분당 초과 429 + `Retry-After`, CORS는 `ALLOWED_ORIGINS`만 허용 |
 
@@ -80,7 +83,8 @@ python -m pytest          # 88 passed
 |---|---|---|---|
 | GET | `/health` | 공개 | 상태 확인(Render 헬스체크) |
 | POST | `/api/auth/google` | 대시보드 | `{id_token}` → 세션 토큰(`expires_in` 86400) |
-| POST | `/api/muse-chat/send` | 대시보드 | `{message, target, meeting_turns, topic, meeting_mode}` → 항목 1건 생성(`target=gemini`·`target=muse`면 서버가 바로 답함) |
+| POST | `/api/muse-chat/send` | 대시보드 | `{message, target, meeting_turns, topic, meeting_mode, turn_interval_sec}` → 항목 1건 생성(`target=gemini`·`target=muse`면 서버가 바로 답함) |
+| POST | `/api/muse-chat/meetings/{meeting_id}/stop` | 대시보드 | `🛑 회의 종료` — 진행 중 회의를 즉시 끝냄(대기 턴 `stopped` 처리, 예약된 다음 발언 취소). 같은 회의에 다시 불러도 200, 모르는 id는 404 |
 | GET | `/api/muse-chat/signal` | 뮤즈·피클 | `has_pending`·`by_source` 만 확인(가벼움) |
 | GET | `/api/muse-chat/pending?for_agent=muse\|pickle\|gemini` | 뮤즈·피클 | 자기 몫 대기 항목 |
 | POST | `/api/muse-chat/reply` | 뮤즈·피클 | `{id, reply}` → `pending→done` + 다음 턴 1건 |
@@ -89,15 +93,20 @@ python -m pytest          # 88 passed
 | POST | `/api/muse-chat/ack` | 대시보드 | `{id}` 또는 `{ids:[...]}` 확인 처리 |
 | GET | `/api/agent-chat/feed` | 대시보드 | 대기+완료 시간순, **읽기 전용**(폴링 28초) |
 
-항목 필드: `id`, `message`, `source`(`web`·`agent-room`·`pickle`·`gemini`), `status`(`pending`·`done`),
-`reply`, `created_at`, `replied_at`, `acked`, `meeting_id`, `topic`, `meeting_mode`, `turn_index`, `max_turns`, `turns_left`.
+항목 필드: `id`, `message`, `source`(`web`·`agent-room`·`pickle`·`gemini`), `status`(`pending`·`done`·`stopped`),
+`reply`, `created_at`, `replied_at`, `acked`, `meeting_id`, `topic`, `meeting_mode`, `turn_index`, `max_turns`, `turns_left`,
+`turn_interval_sec`, `awaiting_next_turn`, `next_turn_due_at`, `meeting_stopped`, `stopped_at`.
 (회의 다음 턴에는 `previous_item_id`가 함께 붙습니다.)
 
 `/health` 는 `gemini_configured`(키 있음/없음)·`gemini_model`·`muse_configured`·`muse_auto_reply`·`version` 을 함께 돌려줍니다. 키 값 자체는 절대 나가지 않습니다.
 
 ### 자동 회의 규칙
 
-- `meeting_turns`는 **1~10**(기본 1). 1이면 회의가 아니고, 2 이상이면 회의입니다.
+- `meeting_turns`는 **0 또는 2~50**(기본 1). `1`이면 회의가 아니고, `2` 이상이면 그 턴 수만큼 도는 회의이며,
+  **`0`은 무제한**입니다 — `🛑 회의 종료`(`/stop`) 전까지 계속 다음 턴이 생기고 헤더는 `[자동 회의 n/∞]`, `turns_left`는 `-1`입니다.
+- `turn_interval_sec`는 턴 사이 간격(초)입니다 — **0(즉각) · 60 · 180 · 300 · 600** 만 받고 다른 값은 422.
+  간격이 있으면 답변은 바로 저장되고 다음 턴만 그 시간 뒤에 생기며(그동안 `awaiting_next_turn=true`·`next_turn_due_at`),
+  대기 중에 `/stop`을 부르면 예약이 취소되어 다음 발언이 실행되지 않습니다.
 - `meeting_mode` 는 회의 참여 구성입니다.
 
   | 모드 | 순서 | 비고 |
@@ -110,11 +119,11 @@ python -m pytest          # 88 passed
 - **뮤즈 차례(`source=web`·`agent-room`)도 서버가 직접 답합니다.** 키가 있고 `MUSE_AUTO_REPLY` 가 꺼지지 않은 상태(기본)라면 `muse_client` 가 뮤즈 페르소나로 답하고, 다음 턴이 또 뮤즈면 이어서 답합니다. 피클 차례(`source=pickle`)만 예전처럼 `pending` 으로 남아 피클이 5분 주기로 집어 갑니다. 외부 뮤즈 앱을 다시 붙일 때는 `MUSE_AUTO_REPLY=0` 으로 끄면 예전 동작(직접 폴링)으로 돌아갑니다.
 - `/reply`로 `pending→done`이 될 때만 다음 턴이 **1건** 생깁니다.
 - 다음 턴 본문에는 `[자동 회의 n/max] 주제` + **직전 발언과 그 화자**가 인용되어 맥락이 이어집니다. 제미나이·뮤즈에게도 이 맥락이 함께 전달됩니다.
-- `turn_index == max_turns`가 되면 더 만들지 않고 회의가 끝납니다(`turns_left=0`).
+- `turn_index == max_turns`가 되면 더 만들지 않고 회의가 끝납니다(`turns_left=0`). 무제한(`max_turns=0`)은 `/stop` 전까지 끝나지 않습니다.
 
 무한루프 방지 3중 장치:
 
-1. 턴 상한 `1 ≤ meeting_turns ≤ 10` (범위 밖은 422).
+1. 턴 상한 `meeting_turns ∈ {0} ∪ [2, 50]` (범위 밖은 422) + 무제한도 `/stop`·pending 가드로 멈출 수 있음.
 2. 이미 `done`인 항목에 `/reply`를 다시 보내면 **409 + 다음 턴 생성 없음**.
 3. 같은 `meeting_id`에 `pending` 턴이 하나라도 있으면 새 턴을 만들지 않음.
 
