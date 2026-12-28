@@ -1064,20 +1064,13 @@ def page_colophon(chart: Dict[str, Any], ch: Dict[str, Any], total_for_text: str
         leap = " 윤달" if lunar.get("isLeap") else " 평달"
         lunar_txt = f" · 음력 {lunar['year']}. {lunar['month']:02d}. {lunar['day']:02d}{leap}"
     time_txt = "정오 12:00 기준(모름)" if chart["input"]["time_unknown_noon"] else chart["input"]["effective_time"]
-    note = ("이 분석서는 실제 계산된 사주원국과 집필된 해석을 담은 개인별 맞춤본입니다." if ch.get("meta", {}).get("generated_by") != "template"
-            else "이 분석서는 오프라인 템플릿 모드로 생성된 테스트 본입니다. 열쇠(GEMINI_API_KEY)를 넣으면 같은 원국에 맞춤 집필본이 생성됩니다.")
     body = f'''
 <div class="colo">
   <span class="stamp colo-seal">斷道</span>
   <div class="colo-brand">명리단도</div>
   <p class="colo-sub">안 될 자리는 끊고, 갈 길만 남깁니다.</p>
 
-  <div class="colo-quote">
-    “{E(note)}<br>
-    원국 계산은 만세력 엔진이, 문장은 AI 집필과 오프라인 템플릿이 맡았습니다.”
-  </div>
-
-  <div class="colo-meta">
+  <div class="colo-meta" style="margin-top:8mm;">
     <div><span style="font-family:var(--sans);font-size:6.2pt;font-weight:700;letter-spacing:.06em;color:var(--brass-3);padding-top:.4mm;">제목</span><span>명리단도 사주 프라이빗 분석서 · {E(chart['name'])} 님</span></div>
     <div><span style="font-family:var(--sans);font-size:6.2pt;font-weight:700;letter-spacing:.06em;color:var(--brass-3);padding-top:.4mm;">기준</span><span>양력 {fmt_dot(chart['solar_date'])} {time_txt}{lunar_txt} · {chart['hour_hanja']} ({chart['gender_label']})</span></div>
     <div><span style="font-family:var(--sans);font-size:6.2pt;font-weight:700;letter-spacing:.06em;color:var(--brass-3);padding-top:.4mm;">원국</span><span>{p['day']['ganji']} 일주 · 시 {p['hour']['ganji']} · 월 {p['month']['ganji']} · 년 {p['year']['ganji']} · 용신 {ELEM_HANJA[y['yong']]} / 희신 {ELEM_HANJA[y['hui']]}</span></div>
