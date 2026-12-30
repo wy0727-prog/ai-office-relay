@@ -1291,6 +1291,17 @@ def assemble_html(pages: List[Dict[str, Any]], footer_name: str) -> str:
 
 def write_css(build_dir: Path) -> Path:
     css = SAMPLE_CSS.read_text(encoding="utf-8")
+    # 대용량 CJK 폰트(35MB/21MB) 중복 선언 제거 (같은 Regular 파일을 400/700으로 두 번 로드하던 메모리 낭비 방지)
+    css = re.sub(
+        r"@font-face\s*\{\s*font-family:\s*'Noto Serif KR';\s*src:\s*url\('fonts/NotoSerifCJKkr-Regular\.ttf'\)[^}]*font-weight:\s*700;[^}]*\}\s*",
+        "",
+        css,
+    )
+    css = re.sub(
+        r"@font-face\s*\{\s*font-family:\s*'Noto Sans KR';\s*src:\s*url\('fonts/NotoSansCJKkr-Regular\.ttf'\)[^}]*font-weight:\s*700;[^}]*\}\s*",
+        "",
+        css,
+    )
     # 폰트 경로를 절대 file:// URI 로 치환 (build 디렉터리가 어디든 동일하게 동작)
     css = css.replace("url('fonts/", f"url('{_css_uri_path(FONTS_DIR)}/")
     css += DOC_CSS_EXTRA
@@ -1320,45 +1331,67 @@ def render_document(order: Dict[str, Any], chart: Dict[str, Any], chapters: Dict
     (build_dir / "document.html").write_text(html_str, encoding="utf-8")
     write_css(build_dir)
 
+    import gc
     from playwright.sync_api import sync_playwright
 
     adjusted: Dict[str, Any] = {}
     report: List[Dict[str, Any]] = []
     measure_rounds = 0
+    low_mem_args = [
+        "--force-color-profile=srgb",
+        "--font-render-hinting=none",
+        "--no-sandbox",
+        "--disable-setuid-sandbox",
+        "--disable-dev-shm-usage",
+        "--disable-gpu",
+        "--disable-software-rasterizer",
+        "--disable-extensions",
+        "--disable-background-networking",
+        "--disable-sync",
+        "--disable-default-apps",
+        "--mute-audio",
+        "--no-first-run",
+        "--renderer-process-limit=1",
+        "--js-flags=--max-old-space-size=128",
+    ]
+    gc.collect()
     with sync_playwright() as p:
-        browser = p.chromium.launch(args=["--force-color-profile=srgb", "--font-render-hinting=none"])
-        page = browser.new_page(viewport={"width": 640, "height": 900})
-        page.goto((build_dir / "document.html").as_uri(), wait_until="load")
-        page.evaluate("document.fonts.ready")
-        page.wait_for_timeout(700)
-        fonts = page.evaluate("() => [...document.fonts].filter(f => f.status === 'loaded').map(f => f.family + ' ' + f.weight)")
-        for rnd in range(4):
-            measure_rounds = rnd + 1
-            report = page.evaluate(MEASURE_JS)
-            bad = []
-            for i, r in enumerate(report):
-                if r["bodyScrollOver"] > 1 or r["offenders"] or r["clipped"] > 0:
-                    bad.append(i)
-            if not bad:
-                break
-            applied = page.evaluate(
-                """(idxs) => { const res = []; document.querySelectorAll('.page').forEach((pg, i) => {
-                    if (!idxs.includes(i)) return;
-                    const el = pg.querySelector('.pg'); if (!el) return;
-                    const cur = parseFloat(el.dataset.zoom || '1');
-                    const nz = Math.max(0.70, +(cur - 0.06).toFixed(2));
-                    el.dataset.zoom = nz; el.style.zoom = nz; res.push([i + 1, nz]);
-                }); return res; }""", bad)
-            for pno, z in applied:
-                adjusted[f"p{pno:02d}"] = z
-            page.wait_for_timeout(200)
+        browser = p.chromium.launch(args=low_mem_args)
+        try:
+            page = browser.new_page(viewport={"width": 640, "height": 900})
+            page.goto((build_dir / "document.html").as_uri(), wait_until="load")
+            page.evaluate("document.fonts.ready")
+            page.wait_for_timeout(700)
+            fonts = page.evaluate("() => [...document.fonts].filter(f => f.status === 'loaded').map(f => f.family + ' ' + f.weight)")
+            for rnd in range(4):
+                measure_rounds = rnd + 1
+                report = page.evaluate(MEASURE_JS)
+                bad = []
+                for i, r in enumerate(report):
+                    if r["bodyScrollOver"] > 1 or r["offenders"] or r["clipped"] > 0:
+                        bad.append(i)
+                if not bad:
+                    break
+                applied = page.evaluate(
+                    """(idxs) => { const res = []; document.querySelectorAll('.page').forEach((pg, i) => {
+                        if (!idxs.includes(i)) return;
+                        const el = pg.querySelector('.pg'); if (!el) return;
+                        const cur = parseFloat(el.dataset.zoom || '1');
+                        const nz = Math.max(0.70, +(cur - 0.06).toFixed(2));
+                        el.dataset.zoom = nz; el.style.zoom = nz; res.push([i + 1, nz]);
+                    }); return res; }""", bad)
+                for pno, z in applied:
+                    adjusted[f"p{pno:02d}"] = z
+                page.wait_for_timeout(200)
 
-        # 최종 측정(잔여 이슈 확인용)
-        report_final = page.evaluate(MEASURE_JS)
-        page.pdf(path=str(out_pdf), width="148mm", height="210mm",
-                 margin={"top": "0", "right": "0", "bottom": "0", "left": "0"},
-                 print_background=True, prefer_css_page_size=True)
-        browser.close()
+            # 최종 측정(잔여 이슈 확인용)
+            report_final = page.evaluate(MEASURE_JS)
+            page.pdf(path=str(out_pdf), width="148mm", height="210mm",
+                     margin={"top": "0", "right": "0", "bottom": "0", "left": "0"},
+                     print_background=True, prefer_css_page_size=True)
+        finally:
+            browser.close()
+    gc.collect()
 
     # PDF 검증 + PNG
     import fitz  # PyMuPDF
@@ -1403,6 +1436,8 @@ def render_document(order: Dict[str, Any], chart: Dict[str, Any], chapters: Dict
                 (build_dir / fn).unlink()
             except OSError:
                 pass
+    del doc
+    gc.collect()
     return res
 
 

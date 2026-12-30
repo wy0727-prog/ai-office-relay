@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import gc
 import json
 import os
 import sys
@@ -138,6 +139,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(out, 200 if out.get("ok") else 502)
             except Exception as e:  # noqa: BLE001
                 self._json({"ok": False, "error": f"{type(e).__name__}: {e}", "trace": traceback.format_exc(limit=3)}, 500)
+            finally:
+                gc.collect()
 
     def log_message(self, fmt: str, *args: Any) -> None:  # quieter logs
         sys.stderr.write("[engine] " + (fmt % args) + "\n")
