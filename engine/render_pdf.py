@@ -23,12 +23,16 @@ CLI:
 from __future__ import annotations
 
 import argparse
+import gc
 import html
 import json
 import os
 import re
 import shutil
+import subprocess
 import sys
+import threading
+import traceback
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -1313,12 +1317,185 @@ def write_css(build_dir: Path) -> Path:
 # ---------------------------------------------------------------------------
 # 렌더링 (Playwright → PDF → PyMuPDF 검증/PNG)
 # ---------------------------------------------------------------------------
+# 512MB 인스턴스 보호: Playwright/Chromium + CJK 폰트 + PyMuPDF 는 부모(파이프라인) 프로세스에서
+# 돌리지 않고, subprocess.run 으로 이 파일을 `--pdf-worker` 모드로 한 번만 띄워 처리한다.
+# 워커가 렌더를 마치고 종료하면 OS 가 Chromium·폰트·파이썬 작업 메모리를 즉시 100% 회수하므로
+# 요청이 끝난 뒤 부모 프로세스에 잔여 메모리가 쌓이지 않는다.
+LOW_MEM_ARGS = [
+    "--force-color-profile=srgb",
+    "--font-render-hinting=none",
+    "--no-sandbox",
+    "--disable-setuid-sandbox",
+    "--disable-dev-shm-usage",
+    "--disable-gpu",
+    "--disable-software-rasterizer",
+    "--disable-extensions",
+    "--disable-background-networking",
+    "--disable-sync",
+    "--disable-default-apps",
+    "--mute-audio",
+    "--no-first-run",
+    "--renderer-process-limit=1",
+    "--js-flags=--max-old-space-size=128",
+]
+
+# 동시 렌더 방지(Chromium 워커는 한 번에 1개만) — server.py 전역 LOCK 과 별도의 안전장치
+_RENDER_LOCK = threading.Lock()
+PDF_WORKER_TIMEOUT_DEFAULT = 300.0
+
+
+def _pdf_worker_timeout() -> float:
+    try:
+        v = float(os.environ.get("PDF_RENDER_TIMEOUT", "") or 0)
+        if v > 0:
+            return v
+    except ValueError:
+        pass
+    return PDF_WORKER_TIMEOUT_DEFAULT
+
+
+def _cleanup_worker_tmp(out_pdf: Path) -> None:
+    for f in out_pdf.parent.glob(out_pdf.name + ".worker-*.tmp"):
+        try:
+            f.unlink()
+        except OSError:
+            pass
+
+
+def _cleanup_worker_files(out_pdf: Path, job_path: Optional[Path] = None,
+                          result_path: Optional[Path] = None) -> None:
+    _cleanup_worker_tmp(out_pdf)
+    for f in (job_path, result_path):
+        if f is None:
+            continue
+        try:
+            f.unlink()
+        except OSError:
+            pass
+
+
+def _run_pdf_worker(job_path: str) -> int:
+    """단발 워커: build_dir/document.html → (측정·자동축소) → out_pdf → PyMuPDF 검증/PNG.
+
+    결과는 job["result_path"] JSON 으로 남긴다. 이 프로세스가 끝나면 메모리 전체가 OS 로 회수된다.
+    """
+    job = json.loads(Path(job_path).read_text(encoding="utf-8"))
+    build_dir = Path(job["build_dir"])
+    out_pdf = Path(job["out_pdf"])
+    png_dir = Path(job["png_dir"]) if job.get("png_dir") else None
+    png_pages: List[int] = [int(x) for x in (job.get("png_pages") or [])]
+    png_dpi = int(job.get("png_dpi") or 144)
+    result_path = Path(job["result_path"])
+    total_pages = int(job.get("total_pages") or 0)
+    tmp_pdf = out_pdf.with_name(out_pdf.name + f".worker-{os.getpid()}.tmp")
+
+    try:
+        from playwright.sync_api import sync_playwright
+
+        adjusted: Dict[str, Any] = {}
+        report: List[Dict[str, Any]] = []
+        report_final: List[Dict[str, Any]] = []
+        fonts: List[str] = []
+        measure_rounds = 0
+        gc.collect()
+        with sync_playwright() as p:
+            browser = p.chromium.launch(args=LOW_MEM_ARGS)
+            try:
+                page = browser.new_page(viewport={"width": 640, "height": 900})
+                page.goto((build_dir / "document.html").as_uri(), wait_until="load")
+                page.evaluate("document.fonts.ready")
+                page.wait_for_timeout(700)
+                fonts = page.evaluate("() => [...document.fonts].filter(f => f.status === 'loaded').map(f => f.family + ' ' + f.weight)")
+                for rnd in range(4):
+                    measure_rounds = rnd + 1
+                    report = page.evaluate(MEASURE_JS)
+                    bad = []
+                    for i, r in enumerate(report):
+                        if r["bodyScrollOver"] > 1 or r["offenders"] or r["clipped"] > 0:
+                            bad.append(i)
+                    if not bad:
+                        break
+                    applied = page.evaluate(
+                        """(idxs) => { const res = []; document.querySelectorAll('.page').forEach((pg, i) => {
+                            if (!idxs.includes(i)) return;
+                            const el = pg.querySelector('.pg'); if (!el) return;
+                            const cur = parseFloat(el.dataset.zoom || '1');
+                            const nz = Math.max(0.70, +(cur - 0.06).toFixed(2));
+                            el.dataset.zoom = nz; el.style.zoom = nz; res.push([i + 1, nz]);
+                        }); return res; }""", bad)
+                    for pno, z in applied:
+                        adjusted[f"p{pno:02d}"] = z
+                    page.wait_for_timeout(200)
+
+                # 최종 측정(잔여 이슈 확인용)
+                report_final = page.evaluate(MEASURE_JS)
+                page.pdf(path=str(tmp_pdf), width="148mm", height="210mm",
+                         margin={"top": "0", "right": "0", "bottom": "0", "left": "0"},
+                         print_background=True, prefer_css_page_size=True)
+            finally:
+                browser.close()
+        gc.collect()
+
+        if not tmp_pdf.exists() or tmp_pdf.stat().st_size <= 0:
+            raise RuntimeError("Chromium 이 PDF 파일을 만들지 못했습니다.")
+        os.replace(tmp_pdf, out_pdf)
+
+        # PDF 검증 + PNG (PyMuPDF) — 워커 안에서 처리해 부모 프로세스는 PDF 메모리도 잡지 않는다
+        import fitz  # PyMuPDF
+        doc = fitz.open(str(out_pdf))
+        dims = sorted({(round(pg.rect.width, 1), round(pg.rect.height, 1)) for pg in doc})
+        text_chars = sum(len(pg.get_text()) for pg in doc)
+        png_paths: List[str] = []
+        if png_dir:
+            png_dir.mkdir(parents=True, exist_ok=True)
+            targets = png_pages if png_pages else ([1, 5] if total_pages >= 5 else [1])
+            for pno in targets:
+                if 1 <= pno <= doc.page_count:
+                    pix = doc[pno - 1].get_pixmap(dpi=png_dpi)
+                    fp = png_dir / f"page_{pno:02d}.png"
+                    pix.save(str(fp))
+                    png_paths.append(str(fp))
+        doc.close()
+
+        issues = [r for r in report_final if r["bodyScrollOver"] > 1 or r["offenders"] or r["clipped"] > 0]
+        payload = {
+            "ok": True,
+            "pdf": str(out_pdf),
+            "size_kb": round(out_pdf.stat().st_size / 1024, 1),
+            "page_dims_pt": [list(d) for d in dims],
+            "text_chars": text_chars,
+            "fonts_loaded": sorted(set(fonts)),
+            "adjusted": adjusted,
+            "measure_rounds": measure_rounds,
+            "remaining_issues": [{"page": r["page"], "over": r["bodyScrollOver"], "offenders": r["offenders"], "clipped": r["clipped"]} for r in issues],
+            "pngs": png_paths,
+        }
+        result_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        return 0
+    except Exception as e:  # noqa: BLE001
+        try:
+            tmp_pdf.unlink()
+        except OSError:
+            pass
+        try:
+            result_path.write_text(json.dumps({"ok": False, "error": f"{type(e).__name__}: {e}",
+                                               "trace": traceback.format_exc()}, ensure_ascii=False), encoding="utf-8")
+        except OSError:
+            pass
+        sys.stderr.write(traceback.format_exc())
+        return 1
+
+
 def render_document(order: Dict[str, Any], chart: Dict[str, Any], chapters: Dict[str, Any],
                     duo: Optional[Dict[str, Any]] = None, *, out_pdf: str | Path,
                     build_dir: Optional[str | Path] = None, png_dir: Optional[str | Path] = None,
                     png_pages: Optional[List[int]] = None, png_dpi: int = 144,
                     keep_html: bool = True) -> Dict[str, Any]:
-    """동적 분석서를 A5 PDF로 렌더. 반환: {ok, pdf, pages, size_kb, measure, adjusted, pngs}"""
+    """동적 분석서를 A5 PDF로 렌더. 반환: {ok, pdf, pages, size_kb, measure, adjusted, pngs}
+
+    HTML/CSS 조립까지는 이 프로세스에서 하고, Playwright/Chromium 렌더·PyMuPDF 검증은
+    `--pdf-worker` 단발 서브프로세스(subprocess.run)에서 끝낸 뒤 결과 JSON만 받아온다.
+    """
     out_pdf = Path(out_pdf)
     out_pdf.parent.mkdir(parents=True, exist_ok=True)
     order_id = str(order.get("id") or "order").replace("/", "_")
@@ -1331,100 +1508,76 @@ def render_document(order: Dict[str, Any], chart: Dict[str, Any], chapters: Dict
     (build_dir / "document.html").write_text(html_str, encoding="utf-8")
     write_css(build_dir)
 
-    import gc
-    from playwright.sync_api import sync_playwright
-
-    adjusted: Dict[str, Any] = {}
-    report: List[Dict[str, Any]] = []
-    measure_rounds = 0
-    low_mem_args = [
-        "--force-color-profile=srgb",
-        "--font-render-hinting=none",
-        "--no-sandbox",
-        "--disable-setuid-sandbox",
-        "--disable-dev-shm-usage",
-        "--disable-gpu",
-        "--disable-software-rasterizer",
-        "--disable-extensions",
-        "--disable-background-networking",
-        "--disable-sync",
-        "--disable-default-apps",
-        "--mute-audio",
-        "--no-first-run",
-        "--renderer-process-limit=1",
-        "--js-flags=--max-old-space-size=128",
-    ]
+    job_path = build_dir / f"_pdf_worker_job_{os.getpid()}.json"
+    result_path = build_dir / f"_pdf_worker_result_{os.getpid()}.json"
+    job = {
+        "build_dir": str(build_dir),
+        "out_pdf": str(out_pdf),
+        "png_dir": str(png_dir) if png_dir else None,
+        "png_pages": list(png_pages) if png_pages else None,
+        "png_dpi": png_dpi,
+        "total_pages": len(pages),
+        "result_path": str(result_path),
+    }
+    try:
+        result_path.unlink()
+    except OSError:
+        pass
+    job_path.write_text(json.dumps(job, ensure_ascii=False), encoding="utf-8")
+    timeout_s = _pdf_worker_timeout()
     gc.collect()
-    with sync_playwright() as p:
-        browser = p.chromium.launch(args=low_mem_args)
+    proc = None
+    try:
+        with _RENDER_LOCK:
+            proc = subprocess.run(
+                [sys.executable, str(Path(__file__).resolve()), "--pdf-worker", str(job_path)],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                timeout=timeout_s, cwd=str(ENGINE_DIR),
+            )
+    except subprocess.TimeoutExpired as e:
+        _cleanup_worker_files(out_pdf, job_path, result_path)
+        stderr_tail = (e.stderr or "")[-1200:] if isinstance(e.stderr, str) else ""
+        raise RuntimeError(f"PDF 렌더 워커 타임아웃({timeout_s:g}s){': ' + stderr_tail if stderr_tail else ''}") from e
+    finally:
+        gc.collect()
+
+    worker_res: Optional[Dict[str, Any]] = None
+    try:
+        if result_path.exists():
+            worker_res = json.loads(result_path.read_text(encoding="utf-8"))
+    except Exception:
+        worker_res = None
+
+    if proc.returncode != 0 or not worker_res or not worker_res.get("ok"):
+        err = (worker_res or {}).get("error") or (proc.stderr or "")[-1200:] or f"exit {proc.returncode}"
+        trace = (worker_res or {}).get("trace") or proc.stderr or ""
         try:
-            page = browser.new_page(viewport={"width": 640, "height": 900})
-            page.goto((build_dir / "document.html").as_uri(), wait_until="load")
-            page.evaluate("document.fonts.ready")
-            page.wait_for_timeout(700)
-            fonts = page.evaluate("() => [...document.fonts].filter(f => f.status === 'loaded').map(f => f.family + ' ' + f.weight)")
-            for rnd in range(4):
-                measure_rounds = rnd + 1
-                report = page.evaluate(MEASURE_JS)
-                bad = []
-                for i, r in enumerate(report):
-                    if r["bodyScrollOver"] > 1 or r["offenders"] or r["clipped"] > 0:
-                        bad.append(i)
-                if not bad:
-                    break
-                applied = page.evaluate(
-                    """(idxs) => { const res = []; document.querySelectorAll('.page').forEach((pg, i) => {
-                        if (!idxs.includes(i)) return;
-                        const el = pg.querySelector('.pg'); if (!el) return;
-                        const cur = parseFloat(el.dataset.zoom || '1');
-                        const nz = Math.max(0.70, +(cur - 0.06).toFixed(2));
-                        el.dataset.zoom = nz; el.style.zoom = nz; res.push([i + 1, nz]);
-                    }); return res; }""", bad)
-                for pno, z in applied:
-                    adjusted[f"p{pno:02d}"] = z
-                page.wait_for_timeout(200)
+            (build_dir / "pdf_worker_error.log").write_text(trace, encoding="utf-8")
+        except OSError:
+            pass
+        _cleanup_worker_files(out_pdf, job_path, result_path)
+        raise RuntimeError(f"PDF 렌더 워커 실패(exit={proc.returncode}): {err}")
 
-            # 최종 측정(잔여 이슈 확인용)
-            report_final = page.evaluate(MEASURE_JS)
-            page.pdf(path=str(out_pdf), width="148mm", height="210mm",
-                     margin={"top": "0", "right": "0", "bottom": "0", "left": "0"},
-                     print_background=True, prefer_css_page_size=True)
-        finally:
-            browser.close()
-    gc.collect()
+    for tmp in (job_path, result_path):
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
 
-    # PDF 검증 + PNG
-    import fitz  # PyMuPDF
-    doc = fitz.open(str(out_pdf))
-    dims = sorted({(round(pg.rect.width, 1), round(pg.rect.height, 1)) for pg in doc})
-    text_chars = sum(len(pg.get_text()) for pg in doc)
-    png_paths: List[str] = []
-    if png_dir:
-        png_dir = Path(png_dir)
-        png_dir.mkdir(parents=True, exist_ok=True)
-        targets = png_pages if png_pages else ([1, 5] if len(pages) >= 5 else [1])
-        for pno in targets:
-            if 1 <= pno <= doc.page_count:
-                pix = doc[pno - 1].get_pixmap(dpi=png_dpi)
-                fp = png_dir / f"page_{pno:02d}.png"
-                pix.save(str(fp))
-                png_paths.append(str(fp))
-    doc.close()
-
-    issues = [r for r in report_final if r["bodyScrollOver"] > 1 or r["offenders"] or r["clipped"] > 0]
+    issues = worker_res["remaining_issues"]
     res = {
         "ok": len(issues) == 0,
-        "pdf": str(out_pdf),
+        "pdf": worker_res["pdf"],
         "pages": len(pages),
-        "size_kb": round(out_pdf.stat().st_size / 1024, 1),
-        "page_dims_pt": dims,
-        "text_chars": text_chars,
-        "fonts_loaded": sorted(set(fonts)),
-        "adjusted": adjusted,
-        "measure_rounds": measure_rounds,
-        "remaining_issues": [{"page": r["page"], "over": r["bodyScrollOver"], "offenders": r["offenders"], "clipped": r["clipped"]} for r in issues],
+        "size_kb": worker_res["size_kb"],
+        "page_dims_pt": [tuple(d) for d in worker_res["page_dims_pt"]],
+        "text_chars": worker_res["text_chars"],
+        "fonts_loaded": worker_res["fonts_loaded"],
+        "adjusted": worker_res["adjusted"],
+        "measure_rounds": worker_res["measure_rounds"],
+        "remaining_issues": issues,
         "html": str(build_dir / "document.html"),
-        "pngs": png_paths,
+        "pngs": worker_res["pngs"],
         "footer_name": footer_name,
         "elements_check": chart["elements"]["check_line"],
         "elements_verified": chart["elements"]["verified"],
@@ -1436,25 +1589,29 @@ def render_document(order: Dict[str, Any], chart: Dict[str, Any], chapters: Dict
                 (build_dir / fn).unlink()
             except OSError:
                 pass
-    del doc
     gc.collect()
     return res
-
 
 # ---------------------------------------------------------------------------
 # CLI (단독 실행: order + dry-run 으로 PDF까지)
 # ---------------------------------------------------------------------------
 def main(argv: Optional[List[str]] = None) -> int:
     ap = argparse.ArgumentParser(description="명리단도 동적 A5 PDF 렌더러")
-    ap.add_argument("--order", required=True, help="order JSON 경로")
+    ap.add_argument("--order", default=None, help="order JSON 경로")
     ap.add_argument("--dry-run", action="store_true")
-    ap.add_argument("--out", required=True, help="출력 PDF 경로")
+    ap.add_argument("--out", default=None, help="출력 PDF 경로")
     ap.add_argument("--png-out", default=None)
     ap.add_argument("--png-pages", default="1,5")
     ap.add_argument("--build-dir", default=None)
     ap.add_argument("--as-of", default=None)
     ap.add_argument("--target-year", type=int, default=None)
+    ap.add_argument("--pdf-worker", default=None, help="내부용: 단발 PDF 렌더 워커(job JSON 경로)")
     args = ap.parse_args(argv)
+
+    if args.pdf_worker:
+        return _run_pdf_worker(args.pdf_worker)
+    if not args.order or not args.out:
+        ap.error("--order 와 --out 이 필요합니다.")
 
     order = json.loads(Path(args.order).read_text(encoding="utf-8"))
     cust = order.get("customer") or order
