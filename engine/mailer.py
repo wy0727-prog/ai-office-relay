@@ -249,7 +249,10 @@ def send_via_resend(api_key: str, payload: Dict[str, Any], *, timeout: int = 60,
     last_err: Optional[Exception] = None
     for attempt in range(1, max_retries + 1):
         req = urllib.request.Request(url, data=data, method="POST", headers={
-            "Authorization": f"Bearer {api_key}", "Content-Type": "application/json"})
+            "Authorization": f"Bearer {api_key}", "Content-Type": "application/json",
+            "Accept": "application/json",
+            # urllib 기본 UA(Python-urllib)는 Resend 앞 Cloudflare가 1010 Access denied로 막는다.
+            "User-Agent": "myeonglidando-engine/1.0 (urllib)"})
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 return json.loads(resp.read().decode("utf-8"))
