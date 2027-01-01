@@ -1084,7 +1084,7 @@ def page_colophon(chart: Dict[str, Any], ch: Dict[str, Any], total_for_text: str
 
   <p class="txt-sm muted" style="margin-top:4mm;text-align:center;line-height:1.7;">이 문서는 명리적 관점의 참고 자료이며<br>의학적 진단·법률·투자 판단을 대신하지 않습니다.</p>
 
-  <div class="colo-end">MYEONGLI DAN-DO · 斷道 · © 2026 · PRIVATE EDITION</div>
+  <div class="colo-end">MYEONGLI DAN-DO · 斷道 · © 2027 · PRIVATE EDITION</div>
 </div>'''
     return {"key": "colophon", "label": "판권 · COLOPHON", "body": body}
 
@@ -1267,7 +1267,7 @@ def section_html(idx: int, total: int, p: Dict[str, Any], footer_name: str) -> s
         f'<span class="rh-r">{no}<small>/ {total}</small></span></header>\n'
         f'  <div class="pg">\n{p["body"]}\n  </div>\n'
         f'  <footer class="rf"><span>명리단도 斷道 · {E(footer_name)}</span>'
-        '<span>© 2026 명리단도 · PRIVATE EDITION</span></footer>\n'
+        '<span>© 2027 명리단도 · PRIVATE EDITION</span></footer>\n'
         '</section>'
     )
 
