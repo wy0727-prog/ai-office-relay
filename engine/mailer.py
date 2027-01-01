@@ -94,12 +94,33 @@ def build_email_html(order: Dict[str, Any], chart: Dict[str, Any], chapters: Dic
             f'<div style="font-family:Georgia,\'Nanum Myeongjo\',serif;font-size:12px;color:#F1E7D4;line-height:1.45;margin-top:3px;">{_esc(c.get("text"))}</div></td>'
         )
     verdicts = ""
-    for c in (chapters.get("chapters") or [])[:3]:
+    is_basic = order.get("pkg") == "basic"
+    _chs = chapters.get("chapters") or []
+    if is_basic:
+        # 기본 분석은 self(1) · year(9) · luck(8) 세 장의 한 줄만 싣는다.
+        _by_no = {c.get("no"): c for c in _chs}
+        _pick = [_by_no.get(n) for n in (1, 9, 8)]
+    else:
+        _pick = _chs[:3]
+    for c in [x for x in _pick if x]:
         verdicts += (
             '<tr><td style="padding:9px 0;border-bottom:1px solid #E7DDCB;vertical-align:top;width:74px;">'
             f'<span style="font-family:Arial,sans-serif;font-size:10px;font-weight:700;letter-spacing:.08em;color:#9A7A3E;">PART {int(c.get("no", 0)):02d}</span></td>'
             f'<td style="padding:9px 0;border-bottom:1px solid #E7DDCB;font-family:Georgia,\'Nanum Myeongjo\',serif;font-size:13px;line-height:1.7;color:#2A2622;">{_esc(c.get("verdict", ""))}</td></tr>'
         )
+    if is_basic:
+        consult = chapters.get("consult") or {}
+        if consult.get("verdict"):
+            verdicts += (
+                '<tr><td style="padding:9px 0;border-bottom:1px solid #E7DDCB;vertical-align:top;width:74px;">'
+                '<span style="font-family:Arial,sans-serif;font-size:10px;font-weight:700;letter-spacing:.08em;color:#9A7A3E;">질문</span></td>'
+                f'<td style="padding:9px 0;border-bottom:1px solid #E7DDCB;font-family:Georgia,\'Nanum Myeongjo\',serif;font-size:13px;line-height:1.7;color:#2A2622;">{_esc(consult.get("verdict", ""))}</td></tr>'
+            )
+    if is_basic:
+        contents_txt = (f"첨부된 <b>A5 PDF</b>에 사주원국표, 오행 100.0% 분포, 타고난 기질과 용신, {chart['target_year']}년 세운과 핵심 흐름, "
+                        "고민 질문 심층 풀이, 실천 조언을 담았습니다.")
+    else:
+        contents_txt = (f"첨부된 <b>A5 PDF</b>에 사주원국표, 오행 100.0% 분포, 열 개의 장(10 PART), {chart['target_year']}년 월별 흐름, 향후 10년 로드맵을 담았습니다. {duo_txt}")
     link_block = ""
     if download_url:
         link_block = (
@@ -128,7 +149,7 @@ def build_email_html(order: Dict[str, Any], chart: Dict[str, Any], chapters: Dic
   <tr><td style="padding:26px 30px 6px;">
     <p style="margin:0 0 14px;font-family:Georgia,'Nanum Myeongjo',serif;font-size:16px;color:#1C1A17;"><b>{name} 님</b>, 의뢰하신 사주 분석서가 완성되었습니다.</p>
     <p style="margin:0 0 10px;font-family:'Malgun Gothic','Apple SD Gothic Neo',sans-serif;font-size:13px;line-height:1.8;color:#46413A;">
-      첨부된 <b>A5 PDF</b>에 사주원국표, 오행 100.0% 분포, 열 개의 장(10 PART), {chart['target_year']}년 월별 흐름, 향후 10년 로드맵을 담았습니다. {duo_txt}
+      {contents_txt}
     </p>
     <p style="margin:0 0 18px;font-family:'Malgun Gothic','Apple SD Gothic Neo',sans-serif;font-size:12px;line-height:1.7;color:#7B7264;">상품: {pkg} · 주문번호 {_esc(order.get('id', ''))} · 첨부 {_esc(att_note)}</p>
   </td></tr>

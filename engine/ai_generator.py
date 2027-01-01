@@ -52,6 +52,17 @@ FOCUS_LABELS = ["이직·직장", "재물·사업", "연애·결혼", "건강", 
 FOCUS_TO_CHAPTER = {"이직·직장": 3, "재물·사업": 4, "연애·결혼": 5, "건강": 6, "인간관계": 7}
 CHIP_LABELS = ["이직·직장", "재물·사업", "연애·결혼", "건강"]
 
+# 질문 글에서 집중 분야를 추정할 때 쓰는 키워드 (집중 분야를 비워 두고 질문만 적은 경우 대비)
+QUESTION_KW = {
+    "이직·직장": ("이직", "직장", "회사", "일", "커리어", "면접", "연봉", "퇴사", "옮"),
+    "재물·사업": ("돈", "재물", "수입", "사업", "투자", "적금", "대출", "월급", "매출", "지출"),
+    "연애·결혼": ("연애", "결혼", "배우자", "남자", "여자", "남친", "여친", "썸", "궁합"),
+    "건강": ("건강", "몸", "수면", "병", "피로", "컨디션"),
+    "인간관계": ("사람", "인간", "관계", "친구", "동료", "가족", "상사"),
+}
+# 기본 분석(9,900원)은 self · year · luck 세 챕터 + consult 만 AI 가 쓰고 나머지는 템플릿이 채운다.
+BASIC_CHAPTER_KEYS = ("self", "year", "luck")
+
 # 렌더러(render_pdf.py)와 공유하는 길이 예산 (글자 수)
 LIMITS = {
     "headline": 48,
@@ -303,7 +314,7 @@ SYSTEM_PROMPT = f"""너는 '명리단도 斷道'의 사주 해석가다. 브랜�
 # ---------------------------------------------------------------------------
 # Gemini 응답 스키마 (REST responseSchema, 대문자 타입)
 # ---------------------------------------------------------------------------
-def _gemini_schema(duo: bool) -> Dict[str, Any]:
+def _gemini_schema(duo: bool, with_consult: bool = False) -> Dict[str, Any]:
     chip = {"type": "OBJECT", "properties": {
         "label": {"type": "STRING", "description": "이직·직장 | 재물·사업 | 연애·결혼 | 건강 | 인간관계 중 하나"},
         "text": {"type": "STRING", "description": "≤44자 짧은 처방"}}, "required": ["label", "text"]}
@@ -350,6 +361,15 @@ def _gemini_schema(duo: bool) -> Dict[str, Any]:
         "daeun_notes": {"type": "ARRAY", "items": {"type": "STRING"}, "description": "대운 8개 각각 ≤60자 메모"},
     }
     req = ["headline", "preface", "chapters", "monthly", "roadmap", "year_chips"]
+    if with_consult:
+        # 기본 분석(9,900원) — 고객 질문·집중 분야 전용 심층 풀이(필수)
+        props["consult"] = {"type": "OBJECT", "properties": {
+            "title": {"type": "STRING", "description": "≤40자 제목"},
+            "lead": {"type": "STRING", "description": "≤190자 질문에 대한 핵심 답"},
+            "sections": {"type": "ARRAY", "items": section, "description": "정확히 3개: 질문에 대한 직접 답, 원국 근거, 실행 조언"},
+            "verdict": {"type": "STRING", "description": "≤170자 한 줄 판정"}},
+            "required": ["title", "lead", "sections", "verdict"]}
+        req.append("consult")
     if duo:
         props["compatibility"] = {"type": "OBJECT", "properties": {
             "title": {"type": "STRING"}, "score": {"type": "INTEGER"},
@@ -627,11 +647,7 @@ def generate_template(order: Dict[str, Any], chart: Dict[str, Any], duo_chart: O
     yong, hui, gi, gu = y["yong"], y["hui"], y["gi"], y["gu"]
     yong_work, hui_work = ELEM_INFO[yong]["work"], ELEM_INFO[hui]["work"]
 
-    kw_map = {"이직·직장": ("이직", "직장", "회사", "일", "커리어", "면접", "연봉", "퇴사", "옮"),
-              "재물·사업": ("돈", "재물", "수입", "사업", "투자", "적금", "대출", "월급", "매출", "지출"),
-              "연애·결혼": ("연애", "결혼", "배우자", "남자", "여자", "남친", "여친", "썸", "궁합"),
-              "건강": ("건강", "몸", "수면", "병", "피로", "컨디션"),
-              "인간관계": ("사람", "인간", "관계", "친구", "동료", "가족", "상사")}
+    kw_map = QUESTION_KW
 
     def qline(cat: str, n: int = 80, require_kw: bool = True) -> str:
         if question and cat in focus:
@@ -1019,15 +1035,93 @@ def generate_template(order: Dict[str, Any], chart: Dict[str, Any], duo_chart: O
         })
 
     out = {
-        "meta": {"generated_by": "template", "schema": "myeonglidando-chapters/1.0", "model": "offline-template",
+        "meta": {"generated_by": "template", "schema": "myeonglidando-chapters/1.1", "model": "offline-template",
                  "target_year": target_year, "person": name, "pkg": order.get("pkg")},
         "headline": headline, "preface": preface, "chapters": chapters,
         "monthly": monthly, "roadmap": roadmap, "year_chips": _year_chips(chart),
         "daeun_notes": daeun_notes, "compatibility": None,
+        # 기본 분석(9,900원) 고객 맞춤 고민 질문 전용 심층 풀이 — 질문/집중 분야가 없으면 None
+        "consult": build_consult(chapters, focus, question),
     }
     if duo_chart is not None:
         out["compatibility"] = _template_compat(chart, duo_chart)
     return out
+
+
+# ---------------------------------------------------------------------------
+# 기본 분석(9,900원) 전용 — 고객 맞춤 고민 질문 심층 풀이(consult)
+# ---------------------------------------------------------------------------
+_QLINE_RE = re.compile(r'남겨 주신 질문 "[^"]*"에 답합니다\.\s*')
+
+
+def _strip_qline(text: str) -> str:
+    """챕터 본문에 붙은 '남겨 주신 질문 …에 답합니다.' 문장을 뗀다(consult 에서 질문을 맨 앞으로 모아 한 번만 쓴다)."""
+    return _QLINE_RE.sub("", text or "").strip()
+
+
+def infer_focus_from_question(question: str) -> List[str]:
+    q = question or ""
+    return [cat for cat, kws in QUESTION_KW.items() if any(k in q for k in kws)]
+
+
+def build_consult(chapters: List[Dict[str, Any]], focus: Optional[List[str]], question: str) -> Optional[Dict[str, Any]]:
+    """질문·집중 분야를 정면으로 푸는 물음별 심층 풀이 3섹션을 챕터 원문에서 엮는다(오프라인 템플릿용)."""
+    q = str(question or "").strip()
+    labels = [f for f in (focus or []) if f in FOCUS_TO_CHAPTER]
+    if not labels and q:
+        labels = infer_focus_from_question(q)
+    if not labels and not q:
+        return None
+    if not labels:
+        labels = ["이직·직장", "재물·사업"]
+    labels = labels[:3]
+    by_no = {c["no"]: c for c in chapters}
+    cands: List[Tuple[str, str]] = []
+    # 1) 집중 분야마다 '질문에 대한 답' 섹션(1번 섹션)을 앞에 세운다.
+    for i, lab in enumerate(labels):
+        c = by_no.get(FOCUS_TO_CHAPTER[lab])
+        if not c:
+            continue
+        secs = c.get("sections") or []
+        ans = secs[1] if len(secs) > 1 else (secs[0] if secs else {"heading": lab, "body": ""})
+        if i == 0:
+            head = f"{lab} · 질문에 대한 답"
+        else:
+            head = f"{lab} · {ans.get('heading', '질문에 대한 답')}"
+        cands.append((head, ans.get("body", "")))
+    # 2) 그다음 집중 분야 챕터의 나머지 단락(근거 → 처방)으로 채운다.
+    for lab in labels:
+        c = by_no.get(FOCUS_TO_CHAPTER[lab])
+        secs = (c.get("sections") or []) if c else []
+        for j in (0, 2):
+            if len(secs) > j:
+                cands.append((secs[j].get("heading", ""), secs[j].get("body", "")))
+    qlead = f'질문하신 "{clip(q, 70)}"에 대해 답합니다. ' if q else ""
+    out_secs: List[Dict[str, str]] = []
+    seen = set()
+    for head, body in cands:
+        if len(out_secs) >= 3:
+            break
+        b = _strip_qline(body)
+        key = (head, b[:40])
+        if not b or key in seen:
+            continue
+        seen.add(key)
+        if not out_secs and qlead:
+            b = qlead + b
+        out_secs.append({"heading": clip(head, LIMITS["section_heading"]), "body": clip(b, LIMITS["section_body"])})
+    if not out_secs:
+        return None
+    prim = by_no.get(FOCUS_TO_CHAPTER[labels[0]]) or {}
+    title = (f"{' · '.join(labels)} · 고민 질문 풀이" if q else f"{' · '.join(labels)} · 핵심 풀이")
+    return {
+        "title": clip(title, 40),
+        "question": clip(q, 200),
+        "lead": clip(prim.get("lead", ""), LIMITS["lead"]),
+        "sections": out_secs,
+        "verdict": clip(prim.get("verdict", ""), LIMITS["verdict"]),
+        "focus": labels,
+    }
 
 
 def _year_chips(chart: Dict[str, Any]) -> List[Dict[str, str]]:
@@ -1132,7 +1226,8 @@ def _template_roadmap(chart: Dict[str, Any]) -> List[Dict[str, Any]]:
 # ---------------------------------------------------------------------------
 # Gemini 호출
 # ---------------------------------------------------------------------------
-def _user_prompt(order: Dict[str, Any], chart: Dict[str, Any], duo_chart: Optional[Dict[str, Any]], template: Dict[str, Any]) -> str:
+def _user_prompt(order: Dict[str, Any], chart: Dict[str, Any], duo_chart: Optional[Dict[str, Any]], template: Dict[str, Any],
+                 basic: bool = False, with_consult: bool = False) -> str:
     focus = order.get("focus") or []
     question = order.get("question") or ""
     facts = {
@@ -1167,6 +1262,38 @@ def _user_prompt(order: Dict[str, Any], chart: Dict[str, Any], duo_chart: Option
             "day_master": duo_chart["day_master"], "elements": duo_chart["elements"], "yongsin": duo_chart["yongsin"],
         }
         facts["compat_reference"] = template.get("compatibility")
+
+    if basic:
+        consult_txt = ""
+        if with_consult:
+            consult_txt = (
+                "- consult: 고객 질문과 집중 분야에 정면으로 답하는 전용 심층 풀이. sections 정확히 3개"
+                "(1) 질문에 대한 직접 답, 2) 원국의 숫자 근거, 3) 지금 할 일·처방), 각 ≤430자, 3~4문장으로 충분히 자세히 쓴다. "
+                "질문 원문의 맥락을 그대로 이어받고, 집중 분야가 여러 개면 모두 다룬다. lead는 질문에 대한 핵심 답 한두 문장.\n"
+            )
+        draft: Dict[str, Any] = {
+            "headline": template["headline"], "preface": template["preface"],
+            "chapters": [{"no": c["no"], "key": c["key"], "title": c["title"], "lead": c["lead"], "verdict": c["verdict"]}
+                         for c in template["chapters"] if c["key"] in BASIC_CHAPTER_KEYS],
+        }
+        if with_consult and template.get("consult"):
+            draft["consult"] = template["consult"]
+        prompt = (
+            "아래 chart JSON을 근거로 명리단도의 A5 [기본 분석] 해석집 본문 JSON을 써라. 모든 문장은 차분하고 단호한 존댓말(~입니다/~습니다/~하세요)로 통일한다.\n"
+            "이 주문은 기본 분석(9,900원)이다. 분량이 정해져 있으니 아래 개수만 정확히 지켜라.\n"
+            "- headline: ≤48자 표지 한 줄.\n"
+            "- preface: 3문단, 각 ≤300자.\n"
+            "- chapters: 정확히 3개만. key 순서 self, year, luck.\n"
+            "  1) self(no 1): 핵심 기질 — 일간 기질·강약·중심 오행·십성. sections 3개. cut(끊을 버릇 5개)과 keep(밀어붙일 강점 5개)을 반드시 채운다.\n"
+            f"  9) year(no 9): {chart['target_year']} {chart['target_year_ganji']}년 세운과 핵심 흐름. sections 3개. verdict에 올해 총평.\n"
+            "  8) luck(no 8): 개운과 실천 조언. sections 3개.\n"
+            "- monthly, roadmap, year_chips, daeun_notes, compatibility, 각 챕터 chips는 빈 배열([])로 둔다.\n"
+            + consult_txt
+            + f"\n[chart JSON]\n{json.dumps(facts, ensure_ascii=False)}\n"
+            + "\n[참고용 템플릿 초안 — 사실과 구조는 같다. 문장을 더 날카롭고 구체적으로 다시 써라. 초안을 그대로 베끼지 마라]\n"
+            + json.dumps(draft, ensure_ascii=False)
+        )
+        return prompt
 
     prompt = (
         "아래 chart JSON을 근거로 명리단도의 A5 해석집 본문 JSON을 써라. 모든 문장은 차분하고 단호한 존댓말(~입니다/~습니다/~하세요)로 통일한다.\n"
@@ -1355,6 +1482,34 @@ def normalize_result(ai: Optional[Dict[str, Any]], tpl: Dict[str, Any], chart: D
         if len(notes) >= 8:
             out["daeun_notes"] = notes[:8]
 
+    # consult — 기본 분석(9,900원) 고객 맞춤 고민 질문 전용 심층 풀이
+    tcon = tpl.get("consult") if isinstance(tpl.get("consult"), dict) else None
+    acon = ai.get("consult") if isinstance(ai.get("consult"), dict) else None
+    if tcon or acon:
+        tcon = tcon or {}
+        acon = acon or {}
+        tsecs = tcon.get("sections") if isinstance(tcon.get("sections"), list) else []
+        asecs = acon.get("sections") if isinstance(acon.get("sections"), list) else []
+        csecs: List[Dict[str, str]] = []
+        for i in range(LIMITS["sections"]):
+            ts = tsecs[i] if i < len(tsecs) and isinstance(tsecs[i], dict) else None
+            s = asecs[i] if i < len(asecs) and isinstance(asecs[i], dict) else {}
+            if s or ts:
+                csecs.append({
+                    "heading": _str(s.get("heading"), LIMITS["section_heading"], (ts or {}).get("heading", "")),
+                    "body": _str(s.get("body"), LIMITS["section_body"], (ts or {}).get("body", "")),
+                })
+        if csecs:
+            out["consult"] = {
+                "title": _str(acon.get("title"), 40, tcon.get("title", "고민 질문 풀이")),
+                # 질문 원문은 고객이 적은 그대로 둔다(AI가 바꿔 쓰지 못하게 템플릿 값을 고정)
+                "question": tcon.get("question", ""),
+                "lead": _str(acon.get("lead"), LIMITS["lead"], tcon.get("lead", "")),
+                "sections": csecs,
+                "verdict": _str(acon.get("verdict"), LIMITS["verdict"], tcon.get("verdict", "")),
+                "focus": tcon.get("focus", []),
+            }
+
     # compatibility
     if duo:
         ac = ai.get("compatibility") if isinstance(ai.get("compatibility"), dict) else {}
@@ -1393,8 +1548,12 @@ def generate_chapters(order: Dict[str, Any], chart: Dict[str, Any], duo_chart: O
     if dry_run or not key:
         return template
     duo = duo_chart is not None
+    basic = order.get("pkg") == "basic"
+    with_consult = bool(basic and template.get("consult"))
     try:
-        ai = call_gemini(SYSTEM_PROMPT, _user_prompt(order, chart, duo_chart, template), _gemini_schema(duo),
+        ai = call_gemini(SYSTEM_PROMPT,
+                         _user_prompt(order, chart, duo_chart, template, basic=basic, with_consult=with_consult),
+                         _gemini_schema(duo, with_consult=with_consult),
                          api_key=key, model=mdl, timeout=timeout)
         return normalize_result(ai, template, chart, duo=duo, generated_by="gemini", model=mdl)
     except Exception as e:  # noqa: BLE001

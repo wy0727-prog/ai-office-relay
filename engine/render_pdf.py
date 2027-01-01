@@ -1043,6 +1043,161 @@ def page_roadmap_cards(chart: Dict[str, Any], ch: Dict[str, Any], part: int) -> 
     return {"key": f"roadmap-{part + 1}", "label": f"PART 10 · 향후 10년 로드맵 {ty}~{ty + 9}", "body": body}
 
 
+# ---------------------------------------------------------------------------
+# 기본 분석(9,900원) 전용 페이지 — 6~8쪽 구성
+#   표지 → 사주원국표 → 오행 분포·음양 → 핵심 기질과 용신 →
+#   2027 세운과 핵심 흐름 → 고민 질문 심층 풀이 → 실천 조언과 마무리 → 판권
+# ---------------------------------------------------------------------------
+def _basic_cards3(items: List[Tuple[str, str, str, str]]) -> str:
+    """(kind, small, big, text) 3장 요약 카드 — kind: dark | brass | green | red | plain"""
+    out = ""
+    for kind, small, big, text in items:
+        if kind == "dark":
+            out += ('<div class="card dark" style="padding:2.4mm 2.8mm;">'
+                    f'<small style="font-family:var(--sans);font-size:5.9pt;font-weight:700;letter-spacing:.08em;color:#E7C987;">{small}</small>'
+                    f'<div style="font-family:var(--serif);font-size:11.6pt;font-weight:700;margin-top:0.6mm;">{big}</div>'
+                    f'<p style="font-family:var(--sans);font-size:6.4pt;line-height:1.55;color:#CFC4B0;margin-top:0.5mm;">{text}</p></div>')
+        else:
+            cls = {"brass": "card tint-brass", "green": "card tint-green", "red": "card tint-red"}.get(kind, "card")
+            big_col = {"green": "color:#284C38;", "red": "color:#7E2E24;"}.get(kind, "")
+            out += (f'<div class="{cls}" style="padding:2.4mm 2.8mm;">'
+                    f'<small class="h-xs">{small}</small>'
+                    f'<div style="font-family:var(--serif);font-size:11.6pt;font-weight:700;margin-top:0.6mm;{big_col}">{big}</div>'
+                    f'<p class="txt-sm" style="margin-top:0.5mm;">{text}</p></div>')
+    return f'<div class="split-3">{out}</div>'
+
+
+def page_basic_core(chart: Dict[str, Any], ch: Dict[str, Any]) -> Dict[str, Any]:
+    """기본 분석 · 페이지 4 — 타고난 기질과 용신."""
+    c1 = ch["chapters"][0]
+    dm = chart["day_master"]
+    y = chart["yongsin"]
+    e = chart["elements"]
+    strongest, weakest = e["strongest"], e["weakest"]
+    missing = e["missing"]
+    pct_s = f"{e['percent'][strongest]:.1f}%"
+    weak_txt = (f"{E(ELEM_HANJA[missing[0]])} {e['percent'][missing[0]]:.1f}%{josa(missing[0], '이')} 아예 비어 있습니다. "
+                f"{E(ELEM_INFO[missing[0]]['work'])} 기능을 루틴과 문서로 메우셔야 합니다." if missing else
+                f"{E(ELEM_HANJA[weakest])} {e['percent'][weakest]:.1f}%가 가장 얇습니다. {E(ELEM_INFO[weakest]['shadow'])}{josa(ELEM_INFO[weakest]['shadow'], '으로')} 흐르지 않게만 관리하세요.")
+    cards = _basic_cards3([
+        ("dark", "일간 · 강약", f"{E(dm['gan'])}{E(ELEM_HANJA[dm['element']])} · {E(y['strength'])}",
+         f"강약 점수 {y['strength_score']}% · 일간을 돕는 글자 {y['support_count']}개, 덜어내는 글자 {y['drain_count']}개"),
+        ("brass", "용신 · 희신", f"용신 {E(ELEM_HANJA[y['yong']])} · 희신 {E(ELEM_HANJA[y['hui']])}",
+         f"{E(ELEM_INFO[y['yong']]['trait'])}인 {E(y['yong'])}{josa(y['yong'], '은')} 길을 열고, {E(ELEM_INFO[y['hui']]['trait'])}인 {E(y['hui'])}가 받쳐 줍니다."),
+        ("plain", f"중심 오행 · {E(ELEM_HANJA[strongest])} {pct_s}", f"{E(ELEM_HANJA[strongest])} {pct_s} 중심",
+         f"{E(ELEM_INFO[strongest]['trait'])} — 장점은 {E(ELEM_INFO[strongest]['work'])}, 과해지면 {E(ELEM_INFO[strongest]['shadow'])}{josa(ELEM_INFO[strongest]['shadow'], '으로')} 흐릅니다. {weak_txt}"),
+    ])
+    body = f'''
+{ch_head("핵심 기질 · CORE", "타고난 기질과 용신", E(c1.get("lead", "")), chip="기본 분석", num="質")}
+{cards}
+<div class="mt-3 stack section-gap">{_sec_blocks(c1.get("sections") or [])}</div>
+<div class="mt-2 note" style="padding:2.2mm 3mm;">
+  <span class="nk">한 줄 판정</span>
+  <span>{E(c1.get("verdict", ""))}</span>
+</div>'''
+    return {"key": "basic-core", "label": "핵심 기질 · CORE", "body": body}
+
+
+def page_basic_year(chart: Dict[str, Any], ch: Dict[str, Any]) -> Dict[str, Any]:
+    """기본 분석 · 페이지 5 — 2027 세운과 핵심 흐름."""
+    c9 = ch["chapters"][8]
+    ty, ty_gz = chart["target_year"], chart["target_year_ganji"]
+    months = ch["monthly"]
+    up = [str(m["month"]) for m in months if _month_tag(chart, m) == "up"]
+    warn = [str(m["month"]) for m in months if _month_tag(chart, m) == "warn"]
+    an = next((a for a in chart["annual"] if a["year"] == ty), chart["annual"][0])
+    score = int(an.get("score", 0))
+    tag = "up" if score >= 58 else ("warn" if score < 42 else "calm")
+    cards = _basic_cards3([
+        ("dark", "세운 · 운의 온도", f"{ty} {E(ty_gz)}년 · {score}점",
+         f"천간 {E(an['gan'])}({E(an['gan_element'])}, {E(an['gan_role'])}) · 지지 {E(an['ji'])}({E(an['ji_element'])}, {E(an['ji_role'])})"),
+        ("green", "열리는 달 · 상승", (", ".join(up[:5]) + "월") if up else "뚜렷하지 않음",
+         "면접·제안·협상처럼 미뤄 둔 일을 꺼내기 좋은 달입니다."),
+        ("red", "주의할 달", (", ".join(warn[:5]) + "월") if warn else "뚜렷하지 않음",
+         "큰 지출과 감정적인 결정, 말로만 하는 약속을 줄이세요."),
+    ])
+    rows = ""
+    for m in months:
+        t = _month_tag(chart, m)
+        rows += (f'<tr><td style="font-family:var(--serif);font-weight:700;width:9mm;">{m["month"]}월</td>'
+                 f'<td style="font-family:var(--hanja);font-weight:700;width:12mm;color:var(--brass-3);">{E(m["ganji"])}</td>'
+                 f'<td>{E(m["summary"])}</td>'
+                 f'<td style="width:13mm;text-align:right;"><span class="tag {t}">{TAG_LABEL[t]}</span></td></tr>')
+    body = f'''
+{ch_head(c9.get("kicker") or f"PART 09 · {ty}년 세운", f"{ty} {ty_gz}년 · 세운과 핵심 흐름", E(c9.get("lead", "")), chip="기본 분석", num="歲")}
+{cards}
+<div class="mt-3">
+  <table class="tbl compact">
+    <thead><tr><th>월</th><th>간지</th><th>한 줄 흐름</th><th style="text-align:right;">기조</th></tr></thead>
+    <tbody>{rows}</tbody>
+  </table>
+</div>
+<div class="mt-3">
+  <div class="between" style="margin-bottom:1mm;"><b class="h-xs">한눈에 보는 {ty}년의 네 가지</b><span class="mini-note">집중 분야 4</span></div>
+  {sum_chips_html(ch.get("year_chips") or [])}
+</div>
+<div class="mt-2 note" style="padding:2.2mm 3mm;">
+  <span class="nk">총평</span>
+  <span>{E(c9.get("verdict", ""))}</span>
+</div>'''
+    return {"key": "basic-year", "label": f"{ty}년 세운 · 핵심 흐름", "body": body}
+
+
+def page_basic_consult(chart: Dict[str, Any], ch: Dict[str, Any], consult: Dict[str, Any]) -> Dict[str, Any]:
+    """기본 분석 · 고객 맞춤 고민 질문 전용 심층 풀이."""
+    q = str(consult.get("question") or "").strip()
+    focus = consult.get("focus") or []
+    secs = consult.get("sections") or []
+    q_html = ""
+    if q:
+        q_html = (f'<div class="mt-2 quote">“{E(q)}”'
+                  f'<cite>신청서에 남겨 주신 질문{(" · " + E(" · ".join(focus))) if focus else ""}</cite></div>')
+    elif focus:
+        q_html = f'<p class="txt-sm mt-2">집중 분야 · <b>{E(" · ".join(focus))}</b></p>'
+    body = f'''
+{ch_head("고민 질문 · PRIVATE CONSULT", consult.get("title") or "고민 질문 풀이", E(consult.get("lead", "")), chip="질문 맞춤 풀이", num="問")}
+{q_html}
+<div class="mt-3 stack section-gap">{_sec_blocks(secs)}</div>
+<div class="mt-3 note" style="padding:2.2mm 3mm;">
+  <span class="nk">한 줄 판정</span>
+  <span>{E(consult.get("verdict", ""))}</span>
+</div>'''
+    return {"key": "basic-consult", "label": "고민 질문 · PRIVATE CONSULT", "body": body}
+
+
+def page_basic_action(chart: Dict[str, Any], ch: Dict[str, Any]) -> Dict[str, Any]:
+    """기본 분석 · 페이지 6 — 실천 조언과 마무리."""
+    c8 = ch["chapters"][7]
+    y = chart["yongsin"]
+    roadmap = ch.get("roadmap") or []
+    top3 = sorted(roadmap, key=lambda r: -r["score"])[:3]
+    low1 = sorted(roadmap, key=lambda r: r["score"])[:1]
+    cards = _basic_cards3([
+        ("green", "용신 · 매일 채울 것", f"{E(y['yong'])} · {E(ELEM_INFO[y['yong']]['color'])}",
+         f"{E(ELEM_INFO[y['yong']]['habit'])}. 동선은 {E(ELEM_INFO[y['yong']]['direction'])}을 먼저 쓰세요."),
+        ("brass", "희신 · 곁에 둘 것", f"{E(y['hui'])} · {E(ELEM_INFO[y['hui']]['color'])}",
+         f"{E(ELEM_INFO[y['hui']]['habit'])}. {E(ELEM_INFO[y['hui']]['direction'])} 방향의 모임과 자리를 하나 늘려 보세요."),
+        ("red", "기신 · 줄일 것", f"{E(y['gi'])} · {E(ELEM_INFO[y['gi']]['color'])}",
+         f"{E(ELEM_INFO[y['gi']]['color'])}{josa(ELEM_INFO[y['gi']]['color'], '은')} 소품 정도로만 남기고, {E(ELEM_INFO[y['gi']]['season'])}에는 큰 결정을 하루 묵히세요."),
+    ])
+    win_txt = ", ".join(f"{r['year']} {E(r['ganji'])}({r['score']}점)" for r in top3) if top3 else ""
+    low_txt = f"{low1[0]['year']} {E(low1[0]['ganji'])}({low1[0]['score']}점)" if low1 else ""
+    roadmap_html = ""
+    if win_txt:
+        roadmap_html = (f'<p class="txt-sm mt-2"><b>10년의 창</b> · {win_txt}'
+                        + (f" / 가장 다지는 해 {low_txt}" if low_txt else "") + "</p>")
+    body = f'''
+{ch_head("마무리 · ACTION", "실천 조언과 마무리", E(c8.get("lead", "")), chip="기본 분석", num="行")}
+{cards}
+<div class="mt-3 stack section-gap">{_sec_blocks(c8.get("sections") or [])}</div>
+{roadmap_html}
+<div class="mt-2 note" style="padding:2.2mm 3mm;">
+  <span class="nk">한 줄 판정</span>
+  <span>{E(c8.get("verdict", ""))}</span>
+</div>'''
+    return {"key": "basic-action", "label": "마무리 · ACTION", "body": body}
+
+
 def page_summary_compact(chart: Dict[str, Any], ch: Dict[str, Any]) -> Dict[str, Any]:
     """basic 패키지용 1장 핵심 요약 — 10 PART 한 줄 판정 + 4 요약 칩."""
     items = ""
@@ -1179,10 +1334,19 @@ def build_book(bk: str, chart: Dict[str, Any], ch: Dict[str, Any], tier: str, pk
     add(page_cover(chart, ch, pkg_name, tier, book_note))
 
     if tier == "basic":
+        # 기본 분석(9,900원) — 최소 5~6쪽. 질문·집중 분야가 있으면 전용 심층 풀이 1쪽을 더한다(보통 8쪽).
         add(page_wonguk(chart, ch))
         add(page_elements(chart, ch))
-        add(page_summary_compact(chart, ch))
-        add(page_colophon(chart, ch, "5쪽", "기본 분석"))
+        add(page_basic_core(chart, ch))
+        add(page_basic_year(chart, ch))
+        consult = ch.get("consult") if isinstance(ch.get("consult"), dict) else None
+        if consult and consult.get("sections"):
+            add(page_basic_consult(chart, ch, consult))
+        add(page_basic_action(chart, ch))
+        add(page_colophon(chart, ch, "{{TOTAL}}쪽", "기본 분석"))
+        for p in pages:
+            if isinstance(p.get("body"), str) and "{{TOTAL}}" in p["body"]:
+                p["body"] = p["body"].replace("{{TOTAL}}", str(len(pages)))
         return pages
 
     add(page_preface(chart, ch))
