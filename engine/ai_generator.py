@@ -412,7 +412,11 @@ def gloss_terms(text: str) -> str:
                             hit = (t, False)
                             break
                         if t in _PARTICLE_ONLY:
-                            if nxt.startswith(_PARTICLE_HEADS):
+                            ok = nxt.startswith(_PARTICLE_HEADS)
+                            if not ok and t == "세운":
+                                # '세운 점수', '세운 기운'처럼 명사로 이어질 때만(동사 '판을 세운 뒤' 오탐 방지)
+                                ok = text[j:j + 6].lstrip().startswith(("점수", "기운", "천간", "지지", "흐름", "온도"))
+                            if ok:
                                 hit = (t, True)
                                 break
                             continue
