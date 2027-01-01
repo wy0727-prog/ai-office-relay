@@ -17,9 +17,9 @@
   SMTP_HOST          (선택) 기본 smtp.gmail.com
   SMTP_PORT          (선택) 기본 465 (SSL)
   MAIL_FROM          발신 주소 (예: "명리단도 斷道 <wonyong1376@gmail.com>")
-  REPLY_TO           (선택) 회신 주소
+  REPLY_TO           (선택) 회신 주소 (기본 help@myeonglidando.com)
   OWNER_EMAIL        (선택) 관리자 참조(Bcc)로 새 발송 사본 수신
-  SITE_URL           (선택) 메일 하단 사이트 링크 (예: https://myeonglidando.pages.dev)
+  SITE_URL           (선택) 메일 하단 사이트 링크 (기본 https://myeonglidando.com)
 
 CLI:
   python3 engine/mailer.py --order orders/kim_seoyeon_premium.json --pdf <pdf경로> --dry-run --out-dir <dir>
@@ -51,6 +51,8 @@ ELEM_HANJA = {"목": "木", "화": "火", "토": "土", "금": "金", "수": "�
 PKG_LABEL = {"basic": "기본 분석", "premium": "고급 종합", "duo": "2인 고급 + 궁합 무료"}
 
 DEFAULT_FROM = "斷道 · 명리단도 <wonyong1376@gmail.com>"
+SITE_URL_DEFAULT = "https://myeonglidando.com"
+CONTACT_EMAIL = "help@myeonglidando.com"
 
 
 def _esc(x: Any) -> str:
@@ -106,7 +108,7 @@ def build_email_html(order: Dict[str, Any], chart: Dict[str, Any], chapters: Dic
             f'<a href="{_esc(download_url)}" style="color:#9E3A2F;font-weight:700;text-decoration:underline;">{_esc(download_url)}</a></p>'
         )
     att_note = " · ".join(Path(f).name for f in pdf_files)
-    site = site_url or os.environ.get("SITE_URL") or "https://myeonglidando.pages.dev"
+    site = site_url or os.environ.get("SITE_URL") or SITE_URL_DEFAULT
 
     return f'''<!DOCTYPE html>
 <html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -172,7 +174,7 @@ def build_email_html(order: Dict[str, Any], chart: Dict[str, Any], chapters: Dic
       <td style="padding-top:12px;font-family:Arial,sans-serif;font-size:10px;color:#8C8272;line-height:1.7;">
         斷道 · 명리단도 · 사주 프라이빗 분석<br>
         명리단도가 드리는 해석은 전통 사주명리학에 근거한 참고 자료입니다. 의학·법률·투자 같은 전문 판단을 대신하지 않습니다.<br>
-        문의 wonyong1376@gmail.com · <a href="{_esc(site)}" style="color:#9A7A3E;text-decoration:none;">{_esc(site)}</a>
+        문의 {CONTACT_EMAIL} · <a href="{_esc(site)}" style="color:#9A7A3E;text-decoration:none;">{_esc(site)}</a>
       </td>
       <td align="right" valign="top" style="padding-top:12px;font-family:Arial,sans-serif;font-size:10px;color:#8C8272;white-space:nowrap;">© 2027 명리단도</td>
     </tr></table>
@@ -202,7 +204,7 @@ def build_email_text(order: Dict[str, Any], chart: Dict[str, Any], chapters: Dic
         "이 분석서는 명리적 관점의 참고 자료이며 의학·법률·투자 판단을 대신하지 않습니다.",
         "",
         "명리단도 斷道 · 안 될 자리는 끊고, 갈 길만 남깁니다.",
-        "문의 wonyong1376@gmail.com · © 2027 명리단도",
+        f"문의 {CONTACT_EMAIL} · © 2027 명리단도",
     ]
     return "\n".join(lines)
 
@@ -317,7 +319,7 @@ def send_via_smtp(smtp_user: str, app_password: str, to_addr: str, subject: str,
     msg["To"] = to_addr
     msg["Subject"] = subject
     msg["Date"] = formatdate(localtime=True)
-    msg_id = make_msgid(domain="myeonglidando.pages.dev")
+    msg_id = make_msgid(domain="myeonglidando.com")
     msg["Message-ID"] = msg_id
     if reply_to:
         msg["Reply-To"] = reply_to
@@ -377,7 +379,7 @@ def send_report_email(order: Dict[str, Any], chart: Dict[str, Any], chapters: Di
 
     default_from = f"명리단도 斷道 <{smtp_user}>" if (not key and smtp_user) else DEFAULT_FROM
     from_addr = mail_from or os.environ.get("MAIL_FROM") or default_from
-    reply = reply_to if reply_to is not None else os.environ.get("REPLY_TO")
+    reply = reply_to if reply_to is not None else (os.environ.get("REPLY_TO") or CONTACT_EMAIL)
     if owner_email is None:
         owner_email = os.environ.get("OWNER_EMAIL")
     to = order["customer"]["email"]
