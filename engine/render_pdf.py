@@ -61,6 +61,34 @@ TAG_LABEL = {"up": "상승", "calm": "평온", "warn": "주의"}
 STAGE_HANJA = ["一", "二", "三", "四", "五"]
 FOCUS_CHIP = {3: "이직·직장", 4: "재물·사업", 5: "연애·결혼", 6: "건강", 7: "인간관계", 8: "개운", 9: "월별 흐름", 10: "10년 로드맵"}
 
+WONGUK_MINI_GLOSS = {
+    "비견": "나와 같은 기운·자존심", "겁재": "경쟁·뺏고 뺏기기", "식신": "표현·꾸준한 결과", "상관": "말·틀을 깨는 재주",
+    "편재": "들고 나는 돈", "정재": "월급·저축", "편관": "압박·책임·승부", "정관": "직장·자격·규율",
+    "편인": "독학·직관·깊이 파기", "정인": "배움·자격·보호",
+    "장생": "새로 태어남", "목욕": "물러나 충전", "관대": "자리 잡기 시작", "임관": "직책을 맡음", "제왕": "기운 최고조",
+    "쇠": "꺾이기 시작", "병": "기운이 약해짐", "사": "꺾여 멈춤", "묘": "기운을 갈무리", "절": "기운이 끊김", "태": "새 배아", "양": "다시 자람",
+    "겁살": "갑자기 뺏김 주의", "재살": "걸려드는 일 주의", "천살": "큰 시험", "지살": "자리·뿌리 이동", "년살": "인기·구설",
+    "월살": "고개 숙이고 버팀", "망신살": "소문 주의", "장성살": "리더 자리", "반안살": "편한 자리", "역마살": "이동·이직 잦음",
+    "육해살": "작은 사고 주의", "화개살": "혼자 파는 재주", "도화살": "인기·끌림", "천을귀인": "막힐 때 도와줄 귀인",
+    "문창성": "글·말 재주", "양인살": "승부욕·고집", "괴강살": "카리스마·고집", "지장간": "지지 속에 숨은 천간",
+}
+
+
+def _wonguk_legend(chart: Dict[str, Any]) -> str:
+    """원국표에 실제로 찍힌 십성·12단계·신살만 골라 한 줄 풀이를 만든다."""
+    p = chart["pillars"]
+    seen: List[str] = []
+    for k in ("hour", "day", "month", "year"):
+        pl = p[k]
+        cand = [pl["branch_ten_god"], pl["twelve_stage"], pl["shinsal"]] + list(pl.get("shinsal_extra") or [])
+        if not (k == "day"):
+            cand.append(pl["gan_ten_god"])
+        for t in cand:
+            if t in WONGUK_MINI_GLOSS and t not in seen:
+                seen.append(t)
+    return " · ".join(f"{t}={WONGUK_MINI_GLOSS[t]}" for t in seen)
+
+
 DOC_CSS_EXTRA = """
 /* ---- dynamic report additions ---- */
 .chip-strip { margin-top: 2.4mm; }
@@ -339,9 +367,9 @@ def page_wonguk(chart: Dict[str, Any], ch: Dict[str, Any]) -> Dict[str, Any]:
         return f'<span class="{cls}"><b>{E(ch_char)}</b><small>{E(small)}</small></span>'
 
     lead = (f"<strong>{E(chart['name'])} 님</strong> · {E(birth_summary(chart))} · {E(chart['hour_hanja'] if not chart['input']['time_unknown_noon'] else '정오 기준')}. "
-            f"여덟 글자와 십성, 십이운성, 신살을 한 장에 정리했습니다.")
+            f"여덟 글자와 십성(나를 기준으로 여덟 글자의 관계를 이름 붙인 것), 십이운성(기운의 세기를 12단계로 나눈 것), 신살(사주에 붙는 특별한 표식)을 한 장에 정리했습니다.")
     prev = chart["jeol"]["prev"]
-    foot = (f"시(時) → 일(日) → 월(月) → 년(年) 순. 십성·십이운성은 일간 {dm['gan']}{ELEM_HANJA[dm['element']]} 기준. "
+    foot = (f"시(時) → 일(日) → 월(月) → 년(年) 순. 십성(관계 지도)과 십이운성(기운의 12단계)은 일간(나를 나타내는 글자) {dm['gan']}{ELEM_HANJA[dm['element']]} 기준. "
             f"절기: {E(prev['name'])}({fmt_dt(prev['at'])}) 이후 출생으로 월주 {p['month']['ganji']}.")
     if chart["input"]["time_unknown_noon"]:
         foot += " 출생시간 모름 → 정오 12:00(午時) 기준으로 계산."
@@ -372,7 +400,7 @@ def page_wonguk(chart: Dict[str, Any], ch: Dict[str, Any]) -> Dict[str, Any]:
     missing = e["missing"]
     strongest, weakest = e["strongest"], e["weakest"]
     if missing:
-        weak_sentence = f"<b>{E(ELEM_HANJA[missing[0]])} {e['percent'][missing[0]]:.1f}%가 비어 있어</b> {E(ELEM_INFO[missing[0]]['work'])} 기능을 일부러 만들어 줘야 합니다."
+        weak_sentence = f"<b>{E(ELEM_HANJA[missing[0]])} {e['percent'][missing[0]]:.1f}%는 아예 비어 있습니다.</b> {E(ELEM_INFO[missing[0]]['work'])} 기능은 타고난 게 없으니 루틴과 문서로 억지로 메워야 합니다."
     else:
         weak_sentence = (f"가장 얇은 <b>{E(ELEM_HANJA[weakest])} {e['percent'][weakest]:.1f}%</b>는 "
                          f"{E(ELEM_INFO[weakest]['shadow'])}{josa(ELEM_INFO[weakest]['shadow'], '으로')} 흐르지 않게만 관리하면 됩니다.")
@@ -390,7 +418,7 @@ def page_wonguk(chart: Dict[str, Any], ch: Dict[str, Any]) -> Dict[str, Any]:
             if found:
                 break
         if found:
-            hidden_tail = f" {p[found[0]]['label']} {p[found[0]]['ji']} 속 {E(found[1])}{josa(found[1], '이')} 숨어 있는 게 그나마 위안입니다."
+            hidden_tail = f" {p[found[0]]['label']} {p[found[0]]['ji']} 속 {E(found[1])}{josa(found[1], '이')} 숨어 있는 것 말고는 믿을 게 없습니다."
         else:
             hidden_tail = f" 지장간은 {E(' / '.join(' '.join(p[k]['hidden']) for k in ('hour', 'day', 'month', 'year')))}로, 겉으로 드러난 여덟 글자만 보이게 합니다."
     note = (f"<span class=\"nk\">일주 {p['day']['ganji']}</span><span>{E(DAY_MASTER_TRAIT[dm['gan']])} "
@@ -411,6 +439,7 @@ def page_wonguk(chart: Dict[str, Any], ch: Dict[str, Any]) -> Dict[str, Any]:
   {wg_rows}
 </div>
 <p class="footnote" style="margin-top:1.4mm; padding-top:0;">{foot}</p>
+<p class="footnote" style="margin-top:0.7mm; padding-top:0;"><b style="color:var(--brass-3);">용어 한 줄 풀이</b> · {E(_wonguk_legend(chart))}</p>
 
 <div class="mt-3 oh-counts">
   {oh_count("목", "mok", counts["목"])}{oh_count("화", "hwa", counts["화"])}{oh_count("토", "to", counts["토"])}{oh_count("금", "geum", counts["금"])}{oh_count("수", "su", counts["수"])}
@@ -473,12 +502,12 @@ def page_elements(chart: Dict[str, Any], ch: Dict[str, Any]) -> Dict[str, Any]:
         lead = f"<strong>{E(ELEM_HANJA[strongest])} {e['percent'][strongest]:.1f}%</strong>가 중심이고 <strong>{E(ELEM_HANJA[missing[0]])} 0.0%</strong>는 비어 있습니다. 오행 합계는 언제나 100.0%입니다."
         struct = (f"<b>가장 강한 기운은 {E(ELEM_HANJA[strongest])} {e['percent'][strongest]:.1f}%({e['counts'][strongest]}개)</b>입니다. "
                   f"중심은 크지만 같은 자리를 오래 지키다 흐름을 놓치기 쉽습니다. "
-                  f"<b>비어 있는 {E(ELEM_HANJA[missing[0]])} 0.0%(0개)</b>는 {E(ELEM_INFO[missing[0]]['work'])} 기능이 없다는 뜻, 루틴과 문서로 보완합니다.")
+                  f"<b>비어 있는 {E(ELEM_HANJA[missing[0]])} 0.0%(0개)</b>는 {E(ELEM_INFO[missing[0]]['work'])} 기능이 없다는 뜻입니다. 루틴과 문서로 억지로 채워야 합니다.")
     else:
         lead = f"<strong>{E(ELEM_HANJA[strongest])} {e['percent'][strongest]:.1f}%</strong>가 중심이고 <strong>{E(ELEM_HANJA[weakest])} {e['percent'][weakest]:.1f}%</strong>가 가장 얇습니다. 오행 합계는 언제나 100.0%입니다."
         struct = (f"<b>가장 강한 기운은 {E(ELEM_HANJA[strongest])} {e['percent'][strongest]:.1f}%({e['counts'][strongest]}개)</b>입니다. "
                   f"장점은 {E(ELEM_INFO[strongest]['work'])} 쪽에서 나오고, 과해지면 {E(ELEM_INFO[strongest]['shadow'])}{josa(ELEM_INFO[strongest]['shadow'], '으로')} 흐릅니다. "
-                  f"가장 얇은 {E(ELEM_HANJA[weakest])} {e['percent'][weakest]:.1f}%({e['counts'][weakest]}개)는 무너뜨리지 않게만 관리하면 됩니다.")
+                  f"가장 얇은 {E(ELEM_HANJA[weakest])} {e['percent'][weakest]:.1f}%({e['counts'][weakest]}개)는 무너뜨리지 않게만 막으면 됩니다.")
 
     yin = yy["yin"]
     yang = yy["yang"]
@@ -495,6 +524,9 @@ def page_elements(chart: Dict[str, Any], ch: Dict[str, Any]) -> Dict[str, Any]:
         yy_text = (f"안으로 삭이는 힘과 밖으로 밀어붙이는 힘이 {yin}대{yang}로 맞물립니다. "
                    f"기울어진 쪽을 의식적으로 보완하면 {E(ELEM_INFO[y['yong']]['trait'])}인 용신 {y['yong']}이 살아납니다.")
     yin_pct = yin / 8.0 * 100.0
+    # 巳·亥 음양 메모는 한자어 풀이를 걷어내 쉬운 말로 바꿔 싣는다
+    sa_hae_note = (("巳·亥는 표준 간지 분류로는 음(陰)이지만, 전통 명리에서는 '겉은 음, 쓰임은 양'으로 보아 "
+                    "巳 속 丙火와 亥 속 壬水의 쓰임은 양의 기운으로 읽습니다.") if yy.get("has_sa_hae") else yy["note"])
     stems_txt = "·".join(p[k]["gan"] for k in order)
     branches_txt = "·".join(p[k]["ji"] for k in order)
 
@@ -529,7 +561,7 @@ def page_elements(chart: Dict[str, Any], ch: Dict[str, Any]) -> Dict[str, Any]:
   </div>
 </div>
 
-<p class="footnote">※ {E(yy["note"])}</p>'''
+<p class="footnote">※ {E(sa_hae_note)}</p>'''
     return {"key": "elements", "label": "五行分布 · 오행 분포와 음양", "body": body}
 
 
@@ -1077,15 +1109,15 @@ def page_basic_core(chart: Dict[str, Any], ch: Dict[str, Any]) -> Dict[str, Any]
     missing = e["missing"]
     pct_s = f"{e['percent'][strongest]:.1f}%"
     weak_txt = (f"{E(ELEM_HANJA[missing[0]])} {e['percent'][missing[0]]:.1f}%{josa(missing[0], '이')} 아예 비어 있습니다. "
-                f"{E(ELEM_INFO[missing[0]]['work'])} 기능을 루틴과 문서로 메우셔야 합니다." if missing else
-                f"{E(ELEM_HANJA[weakest])} {e['percent'][weakest]:.1f}%가 가장 얇습니다. {E(ELEM_INFO[weakest]['shadow'])}{josa(ELEM_INFO[weakest]['shadow'], '으로')} 흐르지 않게만 관리하세요.")
+                f"{E(ELEM_INFO[missing[0]]['work'])} 기능은 타고난 게 없으니 루틴과 문서로 억지로 메워야 합니다." if missing else
+                f"{E(ELEM_HANJA[weakest])} {e['percent'][weakest]:.1f}%가 가장 얇습니다. {E(ELEM_INFO[weakest]['shadow'])}{josa(ELEM_INFO[weakest]['shadow'], '으로')} 흐르지 않게만 막으면 됩니다.")
     cards = _basic_cards3([
-        ("dark", "일간 · 강약", f"{E(dm['gan'])}{E(ELEM_HANJA[dm['element']])} · {E(y['strength'])}",
-         f"강약 점수 {y['strength_score']}% · 일간을 돕는 글자 {y['support_count']}개, 덜어내는 글자 {y['drain_count']}개"),
+        ("dark", "일간(나) · 강약", f"{E(dm['gan'])}{E(ELEM_HANJA[dm['element']])} · {E(y['strength'])}",
+         f"{E(y['strength'])}({E(AI.TERM_GLOSS.get(y['strength'], ''))}) · 강약 점수 {y['strength_score']}% · 돕는 글자 {y['support_count']}개, 덜어내는 {y['drain_count']}개"),
         ("brass", "용신 · 희신", f"용신 {E(ELEM_HANJA[y['yong']])} · 희신 {E(ELEM_HANJA[y['hui']])}",
-         f"{E(ELEM_INFO[y['yong']]['trait'])}인 {E(y['yong'])}{josa(y['yong'], '은')} 길을 열고, {E(ELEM_INFO[y['hui']]['trait'])}인 {E(y['hui'])}가 받쳐 줍니다."),
+         f"용신({E(AI.TERM_GLOSS['용신'])})은 {E(ELEM_INFO[y['yong']]['trait'])}인 {E(y['yong'])}, 희신({E(AI.TERM_GLOSS['희신'])})은 {E(y['hui'])}입니다."),
         ("plain", f"중심 오행 · {E(ELEM_HANJA[strongest])} {pct_s}", f"{E(ELEM_HANJA[strongest])} {pct_s} 중심",
-         f"{E(ELEM_INFO[strongest]['trait'])} — 장점은 {E(ELEM_INFO[strongest]['work'])}, 과해지면 {E(ELEM_INFO[strongest]['shadow'])}{josa(ELEM_INFO[strongest]['shadow'], '으로')} 흐릅니다. {weak_txt}"),
+         f"{E(ELEM_INFO[strongest]['trait'])}, 장점은 {E(ELEM_INFO[strongest]['work'])}, 과해지면 {E(ELEM_INFO[strongest]['shadow'])}{josa(ELEM_INFO[strongest]['shadow'], '으로')} 흐릅니다. {weak_txt}"),
     ])
     body = f'''
 {ch_head("핵심 기질 · CORE", "타고난 기질과 용신", E(c1.get("lead", "")), chip="기본 분석", num="質")}
@@ -1108,13 +1140,15 @@ def page_basic_year(chart: Dict[str, Any], ch: Dict[str, Any]) -> Dict[str, Any]
     an = next((a for a in chart["annual"] if a["year"] == ty), chart["annual"][0])
     score = int(an.get("score", 0))
     tag = "up" if score >= 58 else ("warn" if score < 42 else "calm")
+    role_g = f"{E(an['gan_role'])}({E(AI.TERM_GLOSS.get(an['gan_role'], ''))})" if an['gan_role'] in AI.TERM_GLOSS else E(an['gan_role'])
+    role_j = f"{E(an['ji_role'])}({E(AI.TERM_GLOSS.get(an['ji_role'], ''))})" if an['ji_role'] in AI.TERM_GLOSS else E(an['ji_role'])
     cards = _basic_cards3([
         ("dark", "세운 · 운의 온도", f"{ty} {E(ty_gz)}년 · {score}점",
-         f"천간 {E(an['gan'])}({E(an['gan_element'])}, {E(an['gan_role'])}) · 지지 {E(an['ji'])}({E(an['ji_element'])}, {E(an['ji_role'])})"),
+         f"천간(위 글자) {E(an['gan'])} {E(an['gan_element'])}·{role_g} · 지지(아래 글자) {E(an['ji'])} {E(an['ji_element'])}·{role_j}"),
         ("green", "열리는 달 · 상승", (", ".join(up[:5]) + "월") if up else "뚜렷하지 않음",
-         "면접·제안·협상처럼 미뤄 둔 일을 꺼내기 좋은 달입니다."),
+         "면접·제안·협상, 미뤄 둔 일은 이 달에 꺼내세요. 밀어야 할 달입니다."),
         ("red", "주의할 달", (", ".join(warn[:5]) + "월") if warn else "뚜렷하지 않음",
-         "큰 지출과 감정적인 결정, 말로만 하는 약속을 줄이세요."),
+         "큰 지출·감정 계약·말로만 하는 약속은 이 달에 끊으세요."),
     ])
     rows = ""
     for m in months:
@@ -1174,11 +1208,11 @@ def page_basic_action(chart: Dict[str, Any], ch: Dict[str, Any]) -> Dict[str, An
     low1 = sorted(roadmap, key=lambda r: r["score"])[:1]
     cards = _basic_cards3([
         ("green", "용신 · 매일 채울 것", f"{E(y['yong'])} · {E(ELEM_INFO[y['yong']]['color'])}",
-         f"{E(ELEM_INFO[y['yong']]['habit'])}. 동선은 {E(ELEM_INFO[y['yong']]['direction'])}을 먼저 쓰세요."),
+         f"{E(ELEM_INFO[y['yong']]['habit'])}. 동선은 {E(ELEM_INFO[y['yong']]['direction'])}부터 바꾸세요."),
         ("brass", "희신 · 곁에 둘 것", f"{E(y['hui'])} · {E(ELEM_INFO[y['hui']]['color'])}",
-         f"{E(ELEM_INFO[y['hui']]['habit'])}. {E(ELEM_INFO[y['hui']]['direction'])} 방향의 모임과 자리를 하나 늘려 보세요."),
+         f"{E(ELEM_INFO[y['hui']]['habit'])}. {E(ELEM_INFO[y['hui']]['direction'])} 방향 모임·자리를 하나 늘리세요."),
         ("red", "기신 · 줄일 것", f"{E(y['gi'])} · {E(ELEM_INFO[y['gi']]['color'])}",
-         f"{E(ELEM_INFO[y['gi']]['color'])}{josa(ELEM_INFO[y['gi']]['color'], '은')} 소품 정도로만 남기고, {E(ELEM_INFO[y['gi']]['season'])}에는 큰 결정을 하루 묵히세요."),
+         f"{E(ELEM_INFO[y['gi']]['color'])}{josa(ELEM_INFO[y['gi']]['color'], '은')} 소품만 남기고, {E(ELEM_INFO[y['gi']]['season'])} 큰 결정은 하루 묵히세요. 그 사람·그 자리도 같이 줄이세요."),
     ])
     win_txt = ", ".join(f"{r['year']} {E(r['ganji'])}({r['score']}점)" for r in top3) if top3 else ""
     low_txt = f"{low1[0]['year']} {E(low1[0]['ganji'])}({low1[0]['score']}점)" if low1 else ""

@@ -449,22 +449,22 @@ def _yongsin(day_stem_idx: int, counts: List[int], month_branch_idx: int) -> Dic
         strength = "신강"
         # 신강 → 억부: 관살(克) > 식상(洩) > 재성(耗) 순으로 보이는 오행을 용신으로
         if counts[officer] > 0:
-            yong, why = officer, f"{strength}한 일간을 눌러 줄 관살({ELEM_HANJA[officer]})이 원국에 보입니다"
+            yong, why = officer, f"신강(기운이 넘쳐 내가 판을 주도하는 상태)한 일간을 눌러 줄 관살(직책과 압박의 기운)인 {ELEM_HANJA[officer]} 기운이 원국에 보입니다"
         elif counts[child] > 0:
-            yong, why = child, f"{strength}한 기운을 덜어낼 식상({ELEM_HANJA[child]})이 원국에 보입니다"
+            yong, why = child, f"신강(기운이 넘쳐 내가 판을 주도하는 상태)한 기운을 덜어낼 식상(표현과 재능의 기운)인 {ELEM_HANJA[child]} 기운이 원국에 보입니다"
         elif counts[wealth] > 0:
-            yong, why = wealth, f"{strength}한 기운을 소모할 재성({ELEM_HANJA[wealth]})이 원국에 보입니다"
+            yong, why = wealth, f"신강(기운이 넘쳐 내가 판을 주도하는 상태)한 기운을 소모할 재성(돈과 결과를 챙기는 기운)인 {ELEM_HANJA[wealth]} 기운이 원국에 보입니다"
         else:
-            yong, why = child, f"원국에 기운이 몰려 있어 식상({ELEM_HANJA[child]})으로 덜어냅니다"
+            yong, why = child, f"원국에 기운이 몰려 있어 식상(표현과 재능의 기운)인 {ELEM_HANJA[child]} 기운으로 덜어냅니다"
     else:
         strength = "신약"
         # 신약 → 부조: 인성(生) > 비겁(比) 순
         if counts[gen] > 0:
-            yong, why = gen, f"{strength}한 일간을 생해 줄 인성({ELEM_HANJA[gen]})이 원국에 보입니다"
+            yong, why = gen, f"신약(주변 환경과 타인의 기운에 흔들리기 쉬운 상태)한 일간을 살려 줄 인성(배움과 보호의 기운)인 {ELEM_HANJA[gen]} 기운이 원국에 보입니다"
         elif counts[same] > 0:
-            yong, why = same, f"{strength}한 일간을 도와줄 비겁({ELEM_HANJA[same]})이 원국에 보입니다"
+            yong, why = same, f"신약(주변 환경과 타인의 기운에 흔들리기 쉬운 상태)한 일간을 도와줄 비겁(나와 경쟁의 기운)인 {ELEM_HANJA[same]} 기운이 원국에 보입니다"
         else:
-            yong, why = gen, f"{strength}한 일간이라 인성({ELEM_HANJA[gen]})을 보충합니다"
+            yong, why = gen, f"신약(주변 환경과 타인의 기운에 흔들리기 쉬운 상태)한 일간이라 인성(배움과 보호의 기운)인 {ELEM_HANJA[gen]} 기운을 보충합니다"
 
     hui = (yong + 4) % 5   # 용신을 생하는 오행
     han = (yong + 1) % 5   # 용신이 생하는 오행
