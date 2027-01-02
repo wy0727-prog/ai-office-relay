@@ -86,6 +86,16 @@ LIMITS = {
     "roadmap_text": 160,
     "roadmap_action": 56,
     "compat_item": 110,
+    # v3 — 맨 앞 '질문 직답 + 핵심 요약'(snapshot) 페이지
+    "snap_verdict": 46,
+    "snap_answer": 280,
+    "snap_action": 70,
+    "snap_one_liner": 40,
+    "snap_keyword": 12,
+    "snap_reason": 60,
+    "snap_cut": 46,
+    "snap_check_title": 20,
+    "snap_check_text": 70,
 }
 
 TERM_GLOSS: Dict[str, str] = {
@@ -188,6 +198,20 @@ ELEM_INFO: Dict[str, Dict[str, str]] = {
     "수": {"hanja": "水", "key": "su", "trait": "흐르고 스며드는 기운", "work": "지혜, 이동, 협상",
            "shadow": "불안과 미루기", "color": "검정·남색", "direction": "북쪽", "season": "겨울",
            "habit": "잠들기 전 화면 끄기, 물 한 잔 마시기, 주 1회 밖으로 이동하기"},
+}
+
+# p.2 '당신의 한 줄 정의' — 쉬운 캐릭터 비유 한 줄(템플릿 폴백 · AI 초안)
+DAY_MASTER_LINER: Dict[str, str] = {
+    "甲": "곧게 뻗은 나무, 앞장서는 원칙주의자",
+    "乙": "휘어도 안 꺾이는 덩굴, 끈질긴 생존자",
+    "丙": "한낮의 해, 숨길 줄 모르는 열정가",
+    "丁": "어둠을 밝히는 촛불, 조용히 끝까지 타는 사람",
+    "戊": "흔들리지 않는 큰 산, 무게 잡힌 승부사",
+    "己": "겉은 부드럽고 속은 단단한 밭흙, 현실주의자",
+    "庚": "단칼에 자르는 강철, 결단 빠른 정리꾼",
+    "辛": "예리한 보석 칼날, 디테일을 보는 감각파",
+    "壬": "판을 크게 보는 큰 물, 흐름을 읽는 전략가",
+    "癸": "조용히 스며드는 이슬비, 섬세한 관찰자",
 }
 
 DAY_MASTER_TRAIT: Dict[str, str] = {
@@ -438,11 +462,66 @@ def gloss_terms(text: str) -> str:
     return "".join(out)
 
 
+# ---------------------------------------------------------------------------
+# 문장 잘림 가드 — '…해에 이직과.' '…사람을.' 처럼 조사·연결어미에서 끊긴 문장을 잡는다
+# ---------------------------------------------------------------------------
+_TRUNC_PARTICLE_RE = re.compile(
+    r"(?:[가-힣]{1,6}(?:\([^()]{0,60}\))?(?:"
+    r"에서|으로|부터|까지|처럼|보다|이나|라도|지만|면서|하며|이며|이고|하고|해서|하여|하게|하면"
+    r"|과|와|의|을|를|에|로|은|는|이|가|도|만|며|고|여|해|려|쳐|켜|펴|겨|져|봐|줘|돼))\s*\.$"
+)
+
+
+def has_broken_tail(text: Any) -> bool:
+    """조사·연결어미 + 마침표로 끝나 미완결로 보이는 문장인가('…이직과.')."""
+    if not isinstance(text, str):
+        return False
+    return bool(_TRUNC_PARTICLE_RE.search(text.rstrip()))
+
+
+def repair_broken_tail(text: Any, min_len: int = 12, allow_partial: bool = True) -> str:
+    """미완결 절단('…해에 이직과.')을 깔끔한 문장으로 정리한다.
+
+    ① 앞에 완결된 문장이 있으면 잘린 마지막 문장을 통째로 덜어낸다.
+    ② 없으면 끝의 미완결 어절을 떼어 내고 남는 말이 있을 때만 마침표를 붙인다.
+    ③ 남길 말이 없으면 빈 문자열을 돌려준다 — 호출부가 템플릿 문장으로 대체한다.
+    """
+    t = (text or "").strip() if isinstance(text, str) else ""
+    if not t or not has_broken_tail(t):
+        return t
+    ends = [m.end() for m in re.finditer(r"[.!?](?=\s|$)", t)]
+    if len(ends) >= 2:
+        prev = t[: ends[-2]].strip()
+        if len(prev) >= max(8, min_len):
+            return prev
+    if not allow_partial:
+        # 예산 안의 AI 문장이 통째로 미완결이면 억지로 덜어 쓰지 않고 빈 문자열(→ 템플릿 문장으로 대체)
+        return ""
+    words = t.split()
+    while words:
+        cand = " ".join(words).rstrip(" ,·")
+        if not cand:
+            break
+        probe = cand if cand[-1] in ".!?" else cand + "."
+        if not has_broken_tail(probe):
+            break
+        words.pop()
+    cand = " ".join(words).rstrip(" ,·")
+    if len(cand) >= min_len:
+        return cand if cand[-1] in ".!?" else cand + "."
+    return ""
+
+
 def clip_safe(text: Any, n: int) -> str:
-    """길이 예산 안에서 자르되 괄호·문장이 중간에 끊기지 않게 자른다."""
+    """길이 예산 안에서 자르되 괄호·문장이 중간에 끊기지 않게 자른다.
+
+    v3: 문장이 완결되지 않은 채 예산이 차면 ① 더 앞의 문장 끝까지 물러나고,
+    그래도 없으면 ② 끝 어절을 조사·연결어미에서 끊지 않도록 정리한다(잘림 방지).
+    """
     t = (text or "").strip() if isinstance(text, str) else ""
     if len(t) <= n:
-        return t
+        # 예산 안이어도 AI가 조사·연결어미에서 끊어 보낸 문장은 정리한다(못 살리면 빈 문자열 → 템플릿 대체)
+        return repair_broken_tail(t, allow_partial=False) if has_broken_tail(t) else t
 
     def balanced(s: str) -> bool:
         d = 0
@@ -460,14 +539,30 @@ def clip_safe(text: Any, n: int) -> str:
     for i in range(len(cut), floor, -1):
         if cut[i - 1] in ".!?" and balanced(cut[:i]):
             return cut[:i].strip()
+    # 한 예산 안에서 문장이 안 끝나면 한 단계 더 앞의 문장 끝까지 물러난다
+    low2 = max(20, int(n * 0.3))
+    for i in range(floor, low2, -1):
+        if cut[i - 1] in ".!?" and balanced(cut[:i]):
+            return cut[:i].strip()
     for i in range(len(cut), floor, -1):
         if cut[i - 1] in " ,·" and balanced(cut[:i]):
-            return cut[:i].rstrip(" ,·") + "."
+            s = cut[:i].rstrip(" ,·") + "."
+            fixed = repair_broken_tail(s)
+            if fixed:
+                return fixed
+            break
     if not balanced(cut):
         k = cut.rfind("(")
         if k > 0:
             cut = cut[:k]
-    return cut.rstrip(" ,·") + "."
+    fixed = repair_broken_tail(cut.rstrip(" ,·") + ".")
+    if fixed:
+        return fixed
+    # 마지막 안전망: 어절을 더 덜어 내어 최소한 조사+마침표로는 끝나지 않게 한다
+    words = cut.rstrip(" ,·").split()
+    while words and has_broken_tail(" ".join(words) + "."):
+        words.pop()
+    return (" ".join(words) + ".") if words else ""
 
 
 _BRACKET_RE = re.compile(r"\s*\([^()]*\)")
@@ -542,6 +637,21 @@ TONE_RULES = """
 15. 맞춤법과 표준어를 지킨다. '들히세요'✗ '들이세요'○, '되요'✗ '돼요'○, '역활'✗ '역할'○, '금새'✗ '금세'○, '몇일'✗ '며칠'○, '기운을 트세요'✗ '기운을 틔우세요'○. 어색한 신조어·비표준 활용을 쓰지 않는다.
 """.strip()
 
+SNAPSHOT_RULES = """[맨 앞 '질문 직답 + 핵심 요약' 페이지(snapshot) — 본문과 절대 모순 없이, 같은 JSON 안에서 함께 쓴다]
+1. snapshot은 표지 바로 다음 p.2 한 쪽에 실린다. 고객이 가장 먼저 읽는 답이므로 돌려 말하지 않고 결론부터 꽂는다.
+2. snapshot.verdict: 질문이 있으면 '예' / '아니오' / '조건부' 중 하나로 시작하는 결론 한 줄에 구체적 시기를 숫자로 된 달(예: 8월, 11월)로 박는다(≤46자). '하반기'처럼 뭉뚱그린 말만 쓰지 않는다. 질문 원문의 관심사가 여러 개면(예: 결혼 인연 시기 + 이직 시기) answer 에서 하나씩 모두 직접 겨냥한다. 질문이 없으면 target_year 한 해의 결론을 같은 형식으로 쓴다.
+3. snapshot.answer: 질문 직답 3~5문장(≤280자). 첫 문장은 결론과 시기, 다음은 핵심 이유(원국 숫자·오행), 마지막은 지금 당장 할 행동 1가지. 차분하고 단호한 존댓말, 직설 톤, 사주 용어는 첫 등장에 괄호 생활어 풀이. 질문이 없으면 target_year 한 해의 결론을 쓴다.
+4. snapshot.action: 지금 당장 할 행동 1가지(≤70자).
+5. snapshot.checks: 질문이 비어 있는 주문에서 '올해 가장 먼저 확인해야 할 핵심 3가지'로 쓰인다. 3개 각각 title(≤20자)·text(≤70자). 질문이 있어도 3개를 채운다.
+6. snapshot.one_liner: '당신의 한 줄 정의' — 쉬운 캐릭터 비유 한 문장(≤40자).
+7. snapshot.keywords: target_year 키워드 3개(각 ≤12자).
+8. snapshot.best_month · warn_month: 각각 1개(1~12 정수)만 고른다. best_month는 monthly에서 tag가 up인 달, warn_month는 tag가 warn인 달이어야 하며 서로 달라야 한다. best_reason·warn_reason은 그 달을 고른 이유를 '~입니다'로 끝나는 완결된 한 문장으로 쓴다(각 ≤60자, 사주 용어는 되도록 피한다).
+9. snapshot.cut_one · keep_one: 당장 끊을 것 1개 / 당장 잡을 것 1개(각 ≤46자). self 챕터의 cut·keep과 같은 내용이어야 한다.
+10. 점수는 snapshot에 쓰지 않는다(엔진이 chart.annual의 target_year 점수를 그대로 붙인다). 시기·달·점수·결론은 monthly·consult·각 챕터와 어긋나면 안 된다. 기본 분석이면 consult.lead·verdict와 같은 결론이어야 한다.
+11. 2인(duo) 주문이면 snapshot.verdict·answer는 두 사람의 관계와 질문을 함께 기준으로 답하고 compatibility 판정과 어긋나지 않게 쓴다.
+12. 짧은 필드(verdict, best_reason, warn_reason, cut_one, keep_one, action, keywords)에는 괄호 풀이가 붙을 사주 용어를 되도록 쓰지 말고 쉬운 말로 짧게 쓴다.
+13. 문장을 조사·연결어미에서 끊지 않는다('…이직과.', '…사람을.' 금지). 모든 문장은 완결된 존댓말로 맺는다.""".strip()
+
 SYSTEM_PROMPT = f"""너는 '명리단도 斷道'의 사주 해석가다. 브랜드 문구는 '안 될 자리는 끊고, 갈 길만 남깁니다.'다.
 고객의 사주 원국(만세력 계산 결과)과 챕터 구조를 받아, 출판용 A5 해석집에 그대로 실릴 한국어 JSON을 쓴다. 이 문서는 고객이 돈을 내고 받는 유료 분석서다.
 {ANTI_SLOP_RULES}
@@ -584,8 +694,9 @@ PACKAGE_RULES: Dict[str, str] = {
 
 
 def build_system_prompt(pkg: str = "premium") -> str:
-    """패키지(basic·premium·duo)별 지시를 붙인 시스템 프롬프트. 문체·풀이·톤 규칙은 전 패키지 공통이다."""
-    return SYSTEM_PROMPT + "\n\n" + PACKAGE_RULES.get(pkg or "premium", PACKAGE_RULES["premium"])
+    """패키지(basic·premium·duo)별 지시를 붙인 시스템 프롬프트. 문체·풀이·톤·요약 규칙은 전 패키지 공통이다."""
+    return (SYSTEM_PROMPT + "\n\n" + PACKAGE_RULES.get(pkg or "premium", PACKAGE_RULES["premium"])
+            + "\n\n" + SNAPSHOT_RULES)
 
 
 # ---------------------------------------------------------------------------
@@ -628,6 +739,24 @@ def _gemini_schema(duo: bool, with_consult: bool = False) -> Dict[str, Any]:
         "text": {"type": "STRING", "description": "≤160자 해설"},
         "action": {"type": "STRING", "description": "≤56자 행동 판정"}},
         "required": ["year", "ganji", "keyword", "score", "text", "action"]}
+    snapshot_check = {"type": "OBJECT", "properties": {
+        "title": {"type": "STRING", "description": "≤20자 제목"},
+        "text": {"type": "STRING", "description": "≤70자 설명, 생활어 풀이·직설 톤"}}, "required": ["title", "text"]}
+    snapshot = {"type": "OBJECT", "properties": {
+        "verdict": {"type": "STRING", "description": "결론 한 줄(≤46자). 예/아니오/조건부 중 하나로 시작하고 구체적 시기(몇 월)를 박는다"},
+        "answer": {"type": "STRING", "description": "질문 직답 3~5문장(≤280자). 결론+시기 → 핵심 이유(원국 숫자) → 지금 당장 할 행동 1가지. 존댓말·직설·용어 풀이"},
+        "action": {"type": "STRING", "description": "지금 당장 할 행동 1가지 ≤70자"},
+        "checks": {"type": "ARRAY", "items": snapshot_check, "description": "정확히 3개: 질문이 없을 때 '올해 가장 먼저 확인해야 할 핵심 3가지'"},
+        "one_liner": {"type": "STRING", "description": "당신의 한 줄 정의 — 쉬운 캐릭터 비유 ≤40자"},
+        "keywords": {"type": "ARRAY", "items": {"type": "STRING"}, "description": "target_year 키워드 3개, 각 ≤12자"},
+        "best_month": {"type": "INTEGER", "description": "가장 좋은 달 1개(1~12). monthly에서 tag가 up인 달만"},
+        "best_reason": {"type": "STRING", "description": "BEST 달을 고른 이유 한 문장(≤60자, ~입니다로 끝맺음)"},
+        "warn_month": {"type": "INTEGER", "description": "가장 조심할 달 1개(1~12). monthly에서 tag가 warn인 달만"},
+        "warn_reason": {"type": "STRING", "description": "조심할 달을 고른 이유 한 문장(≤60자, ~입니다로 끝맺음)"},
+        "cut_one": {"type": "STRING", "description": "당장 끊을 것 1개 ≤46자, self의 cut과 같은 내용"},
+        "keep_one": {"type": "STRING", "description": "당장 잡을 것 1개 ≤46자, self의 keep과 같은 내용"}},
+        "required": ["verdict", "answer", "action", "checks", "one_liner", "keywords", "best_month",
+                     "best_reason", "warn_month", "warn_reason", "cut_one", "keep_one"]}
     props: Dict[str, Any] = {
         "headline": {"type": "STRING", "description": "≤48자 표지 한 줄"},
         "preface": {"type": "ARRAY", "items": {"type": "STRING"}, "description": "서문 문단 3~5개, 각 ≤300자"},
@@ -636,8 +765,9 @@ def _gemini_schema(duo: bool, with_consult: bool = False) -> Dict[str, Any]:
         "roadmap": {"type": "ARRAY", "items": roadmap, "description": "정확히 10개 (대상 연도부터 10년)"},
         "year_chips": {"type": "ARRAY", "items": chip, "description": "4개 요약 칩"},
         "daeun_notes": {"type": "ARRAY", "items": {"type": "STRING"}, "description": "대운 8개 각각 ≤60자 메모"},
+        "snapshot": snapshot,
     }
-    req = ["headline", "preface", "chapters", "monthly", "roadmap", "year_chips"]
+    req = ["headline", "preface", "chapters", "monthly", "roadmap", "year_chips", "snapshot"]
     if with_consult:
         # 기본 분석(9,900원) — 고객 질문·집중 분야 전용 심층 풀이(필수)
         props["consult"] = {"type": "OBJECT", "properties": {
@@ -1341,6 +1471,9 @@ def generate_template(order: Dict[str, Any], chart: Dict[str, Any], duo_chart: O
     }
     if duo_chart is not None:
         out["compatibility"] = _template_compat(chart, duo_chart)
+    # v3 — 맨 앞 p.2 '질문 직답 + 핵심 요약' (질문 원문은 고객이 적은 그대로)
+    out["question"] = question
+    out["snapshot"] = build_snapshot(order, chart, chapters, monthly, roadmap, out.get("consult"), out.get("compatibility"))
     return _apply_glossary_all(out)
 
 
@@ -1520,10 +1653,181 @@ def build_consult(chapters: List[Dict[str, Any]], focus: Optional[List[str]], qu
     }
 
 
+# ---------------------------------------------------------------------------
+# v3 — 맨 앞 p.2 '질문 직답 + 핵심 요약'(snapshot) 템플릿 · 달 선택 검증
+# ---------------------------------------------------------------------------
+def _snapshot_months(chart: Dict[str, Any], monthly: List[Dict[str, Any]]) -> Tuple[int, int]:
+    """BEST(기회) 달 · 조심할 달을 최종 monthly tag 와 정확히 맞춰 1개씩 고른다."""
+    tags = {int(m["month"]): m.get("tag") for m in (monthly or []) if isinstance(m, dict) and m.get("month")}
+    rob = {int(m["month"]): (ROLE_SCORE.get(m.get("gan_role"), 3) + ROLE_SCORE.get(m.get("ji_role"), 3))
+           for m in chart.get("monthly", []) if m.get("month")}
+    ups = [m for m in range(1, 13) if tags.get(m) == "up"]
+    warns = [m for m in range(1, 13) if tags.get(m) == "warn"]
+    best = max(ups, key=lambda m: (rob.get(m, 0), -m)) if ups else max(range(1, 13), key=lambda m: (rob.get(m, 0), -m))
+    if warns:
+        pool = [m for m in warns if m != best] or warns
+        warn = min(pool, key=lambda m: (rob.get(m, 0), m))
+    else:
+        warn = min([m for m in range(1, 13) if m != best], key=lambda m: (rob.get(m, 0), m))
+    if warn == best:
+        warn = next(m for m in range(1, 13) if m != best)
+    return int(best), int(warn)
+
+
+def _snapshot_month_reason(chart: Dict[str, Any], monthly: List[Dict[str, Any]], month: int, kind: str) -> str:
+    m = next((x for x in monthly if int(x.get("month", 0)) == month), None)
+    mo = next((x for x in chart.get("monthly", []) if int(x.get("month", 0)) == month), None)
+    role_raw = ""
+    if mo:
+        roles = (mo.get("gan_role"), mo.get("ji_role"))
+        role_raw = max(roles, key=lambda r: ROLE_SCORE.get(r, 0))
+    gz = (m or {}).get("ganji", "")
+    if role_raw in TERM_GLOSS:
+        role_txt = f"{role_raw}({TERM_GLOSS[role_raw]})"
+        if kind == "best":
+            s = f"{gz}월, {role_txt}{josa(role_raw, '이')} 들어와 문을 엽니다"
+        else:
+            s = f"{gz}월, {role_txt}{josa(role_raw, '이')} 겹칩니다. 큰 결정은 미루세요"
+    else:
+        s = ((m or {}).get("summary") or ("문이 열리는 달입니다" if kind == "best" else "한 주 묵히고 결정하세요"))
+    return clip_safe(s, LIMITS["snap_reason"])
+
+
+def _first_item_title(items: Any) -> str:
+    s = str((items or [""])[0] or "") if isinstance(items, list) else ""
+    for sep in (": ", ":", " — ", " - "):
+        if sep in s and s.index(sep) <= 28:
+            return s.split(sep, 1)[0].strip()
+    return s.strip()
+
+
+def build_snapshot(order: Dict[str, Any], chart: Dict[str, Any], chapters: List[Dict[str, Any]],
+                   monthly: List[Dict[str, Any]], roadmap: List[Dict[str, Any]], consult: Optional[Dict[str, Any]] = None,
+                   compatibility: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """v3 p.2 요약 페이지용 구조화 필드(오프라인 템플릿).
+
+    AI 결과가 있으면 normalize_result 가 같은 키(snapshot)로 덮어쓰고, 달·점수는 엔진 값으로 검증해 고정한다.
+    """
+    q = str(order.get("question") or "").strip()
+    dm = chart["day_master"]
+    y = chart["yongsin"]
+    ty = chart["target_year"]
+    gz = chart["target_year_ganji"]
+    an = next((a for a in chart["annual"] if int(a.get("year", 0)) == int(ty)), chart["annual"][0])
+    score = int(an.get("score", 50))
+    ups = [str(m["month"]) for m in monthly if m.get("tag") == "up"]
+    warns = [str(m["month"]) for m in monthly if m.get("tag") == "warn"]
+    up_txt = (", ".join(ups[:5]) + "월") if ups else "뚜렷한 달 없음"
+    warn_txt = (", ".join(warns[:5]) + "월") if warns else "뚜렷한 달 없음"
+    best_m, warn_m = _snapshot_months(chart, monthly)
+    top_years = sorted(chart["annual"], key=lambda a: -a["score"])[:3]
+    dec = "GO" if score >= 58 else ("HOLD" if score >= 42 else "PIVOT")
+    focus = [f for f in (order.get("focus") or []) if f in FOCUS_TO_CHAPTER]
+    labels = (focus or infer_focus_from_question(q) or ["이직·직장"])[:3]
+    if compatibility is not None and "연애·결혼" in labels:
+        labels = ["연애·결혼"] + [x for x in labels if x != "연애·결혼"]
+    prim = labels[0]
+    a1 = _CONSULT_ACTION.get(prim, _CONSULT_ACTION["이직·직장"])[0]
+    action = clip_safe(a1, LIMITS["snap_action"])
+    first_up = ups[0] if ups else None
+    first_warn = warns[0] if warns else None
+    seun = gl("세운")
+
+    def _ans(lab: str) -> str:
+        return _CONSULT_ANSWER.get(lab, _CONSULT_ANSWER["이직·직장"])[dec]
+
+    comp = compatibility if isinstance(compatibility, dict) else None
+    if comp:
+        cscore = int(comp.get("score", 50))
+        clabel = "잘 맞음" if cscore >= 60 else ("주의" if cscore >= 45 else "위험")
+        if q:
+            verdict = clip_safe((f"조건부 · 궁합 {cscore}점({clabel}), 문은 {best_m}월" if first_up
+                                 else f"조건부 · 궁합 {cscore}점({clabel})"), LIMITS["snap_verdict"])
+            ans_lines = " ".join(_ans(lab) for lab in labels)
+            answer = clip_safe(
+                f"두 사람 궁합은 {cscore}점으로 {clabel}입니다. {ans_lines} "
+                f"{ty}년 {gz}년 {seun} 온도는 {score}점이고, 밀 달은 {up_txt}, 멈출 달은 {warn_txt}입니다. {action}.", LIMITS["snap_answer"])
+        else:
+            verdict = clip_safe(f"조건부 · 궁합 {cscore}점({clabel}), {ty}년은 밀고 접는 해", LIMITS["snap_verdict"])
+            answer = clip_safe(
+                f"두 사람 궁합은 {cscore}점으로 {clabel}입니다. {comp.get('lead', '')} "
+                f"{ty}년 {gz}년 {seun} 온도는 {score}점이고, 밀 달은 {up_txt}, 멈출 달은 {warn_txt}입니다. {action}.", LIMITS["snap_answer"])
+    elif q:
+        if dec == "GO":
+            verdict = clip_safe(f"예, 밀어도 됩니다 · 문은 {best_m}월", LIMITS["snap_verdict"])
+        elif dec == "HOLD":
+            verdict = clip_safe(f"조건부 · {best_m}월에만 움직이세요", LIMITS["snap_verdict"])
+        else:
+            verdict = clip_safe(f"아니오 · 다음 문은 {top_years[0]['year']}년", LIMITS["snap_verdict"])
+        if len(labels) > 1:
+            ans_lines = " ".join(f"{lab} · {_ans(lab)}" for lab in labels)
+        else:
+            ans_lines = _ans(prim)
+        answer = clip_safe(
+            f"{ans_lines} {ty}년 {gz}년 {seun} 온도는 {score}점이고, 밀 달은 {up_txt}, 멈출 달은 {warn_txt}입니다. {action}.", LIMITS["snap_answer"])
+    else:
+        if dec == "GO":
+            verdict = clip_safe(f"조건부 예 · {best_m}월에 밀고 {warn_m}월에 접는다", LIMITS["snap_verdict"])
+        elif dec == "HOLD":
+            verdict = clip_safe(f"조건부 · {best_m}월에만 밀고 나머지는 접는다", LIMITS["snap_verdict"])
+        else:
+            verdict = clip_safe(f"아니오 · {ty}년은 버티고 {top_years[0]['year']}년에 옮긴다", LIMITS["snap_verdict"])
+        answer = clip_safe(
+            f"{ty} {gz}년 {seun} 온도는 {score}점입니다. 밀 달은 {up_txt}, 멈출 달은 {warn_txt}입니다. "
+            f"용신 {y['yong']}{josa(y['yong'], '을')} 채우고 기신 {y['gi']}{josa(y['gi'], '을')} 끊는 한 해로 쓰세요. {action}.", LIMITS["snap_answer"])
+
+    checks = [
+        {"title": clip_safe("먼저 채울 습관", LIMITS["snap_check_title"]),
+         "text": clip_safe(f"{ELEM_INFO[y['yong']]['habit']}{josa(ELEM_INFO[y['yong']]['habit'], '을')} 30일 먼저 반복하세요.", LIMITS["snap_check_text"])},
+        {"title": clip_safe("먼저 끊을 것", LIMITS["snap_check_title"]),
+         "text": clip_safe(f"{ELEM_INFO[y['gi']]['season']}의 큰 결정, 밤 11시 이후 지출, 말로만 하는 약속을 끊으세요.", LIMITS["snap_check_text"])},
+        {"title": clip_safe((f"{best_m}월에 몰아넣기" if first_up else "문 열리는 해 준비"), LIMITS["snap_check_title"]),
+         "text": clip_safe((f"면접·제안·계약은 상승 달({up_txt})에 꺼내고, {best_m}월에 가장 크게 겁니다." if first_up else f"{ty}년은 자격과 서류를 다지는 해로 쓰세요."), LIMITS["snap_check_text"])},
+    ]
+    kw0 = str((roadmap or [{}])[0].get("keyword", "")) if roadmap else ""
+    keywords = [
+        clip_safe(kw0 or f"{ty}년", LIMITS["snap_keyword"]),
+        clip_safe(f"{best_m}월이 문", LIMITS["snap_keyword"]),
+        clip_safe(f"{warn_m}월은 접기", LIMITS["snap_keyword"]),
+    ]
+    ch1 = chapters[0] if chapters else {}
+    return {
+        "verdict": verdict,
+        "answer": answer,
+        "action": action,
+        "checks": checks,
+        "one_liner": clip_safe(DAY_MASTER_LINER.get(dm["gan"], ""), LIMITS["snap_one_liner"]),
+        "keywords": keywords,
+        "best_month": best_m, "best_reason": _snapshot_month_reason(chart, monthly, best_m, "best"),
+        "warn_month": warn_m, "warn_reason": _snapshot_month_reason(chart, monthly, warn_m, "warn"),
+        "cut_one": clip_safe(_first_item_title(ch1.get("cut")), LIMITS["snap_cut"]),
+        "keep_one": clip_safe(_first_item_title(ch1.get("keep")), LIMITS["snap_cut"]),
+    }
+
+
 def _apply_glossary_all(out: Dict[str, Any]) -> Dict[str, Any]:
     """완성된 챕터 JSON의 모든 고객 노출 문장에 생활어 풀이를 보강하고 길이 예산 안으로 다듬는다(결정론)."""
     def gs(x: Any, n: int) -> str:
-        return clip_safe(gloss_terms(_fix_typos(x) if isinstance(x, str) else ""), n)
+        raw = _fix_typos(x) if isinstance(x, str) else ""
+        if not raw.strip():
+            return ""
+        v = clip_safe(gloss_terms(raw), n)
+        if not v:
+            v = clip_safe(raw, n)
+        return v
+
+    def gs_lim(x: Any, n: int) -> str:
+        """짧은 카드 필드: 괄호 풀이가 예산을 넘기면 풀이 없는 원문을 예산 안에서 유지한다."""
+        raw = _fix_typos(x) if isinstance(x, str) else ""
+        if not raw.strip():
+            return ""
+        g = gloss_terms(raw)
+        if len(g) <= n:
+            v = clip_safe(g, n)
+            if v:
+                return v
+        v = clip_safe(raw, n)
+        return v or clip_safe(g, n)
 
     out["headline"] = gs(out.get("headline"), LIMITS["headline"])
     out["preface"] = [gs(x, LIMITS["preface_para"]) for x in (out.get("preface") or [])]
@@ -1578,6 +1882,24 @@ def _apply_glossary_all(out: Dict[str, Any]) -> Dict[str, Any]:
                 comp[key] = [gs(x, LIMITS["compat_item"]) for x in comp[key]]
         for chip in comp.get("chips", []):
             chip["text"] = gs(chip.get("text"), LIMITS["chip_text"])
+    snap = out.get("snapshot")
+    if isinstance(snap, dict):
+        snap["verdict"] = gs_lim(snap.get("verdict"), LIMITS["snap_verdict"])
+        snap["answer"] = gs(snap.get("answer"), LIMITS["snap_answer"])
+        snap["action"] = gs_lim(snap.get("action"), LIMITS["snap_action"])
+        snap["one_liner"] = gs_lim(snap.get("one_liner"), LIMITS["snap_one_liner"])
+        snap["best_reason"] = gs_lim(snap.get("best_reason"), LIMITS["snap_reason"])
+        snap["warn_reason"] = gs_lim(snap.get("warn_reason"), LIMITS["snap_reason"])
+        snap["cut_one"] = gs_lim(snap.get("cut_one"), LIMITS["snap_cut"])
+        snap["keep_one"] = gs_lim(snap.get("keep_one"), LIMITS["snap_cut"])
+        snap["keywords"] = [clip_safe(_fix_typos(k) if isinstance(k, str) else "", LIMITS["snap_keyword"])
+                            for k in (snap.get("keywords") or []) if isinstance(k, str) and k.strip()][:3]
+        checks: List[Dict[str, str]] = []
+        for c in (snap.get("checks") or []):
+            if isinstance(c, dict):
+                checks.append({"title": clip_safe(_fix_typos(str(c.get("title") or "")), LIMITS["snap_check_title"]),
+                               "text": gs_lim(c.get("text"), LIMITS["snap_check_text"])})
+        snap["checks"] = checks[:3]
     return out
 
 
@@ -1763,6 +2085,7 @@ def _user_prompt(order: Dict[str, Any], chart: Dict[str, Any], duo_chart: Option
             "  8) luck(no 8): 개운과 실천 조언. sections 3개(각 160~220자). 첫 절은 '이번 주에 끊을 것 1개 / 시작할 것 1개 / 절대 하지 말 것 1개'로 쓴다.\n"
             "- monthly, roadmap, year_chips, daeun_notes, compatibility, 각 챕터 chips는 빈 배열([])로 둔다.\n"
             + consult_txt
+            + "- snapshot: 표지 다음 p.2 '질문 직답 + 핵심 요약'. 초안이 없으니 네가 직접 새로 쓴다. order.question 원문의 관심사를 하나씩 직접 겨냥한다(예: 결혼 인연 시기와 이직 시기). verdict(결론 한 줄: 예/아니오/조건부 중 하나로 시작하고 숫자로 된 달(예: 8월)을 반드시 넣는다, ≤46자) · answer(질문 직답 3~5문장 ≤280자: 첫 문장 결론+시기 → 원국 숫자 근거 → 지금 당장 할 행동 1가지, 사주 용어는 첫 등장에 괄호 풀이) · action(≤70자) · checks(질문이 없을 때 '올해 가장 먼저 확인할 핵심 3가지' 3개, 질문이 있어도 3개 채운다) · one_liner(질문자만의 캐릭터 비유 새로 한 줄 ≤40자) · keywords(3개 ≤12자) · best_month/warn_month(각 1개, monthly의 up/warn 달만)+이유(≤60자, ~입니다로 끝맺는 완결 문장) · cut_one/keep_one(self의 cut·keep과 같은 내용, 짧게 ≤46자). 기본 분석이면 consult.lead·verdict와 같은 결론이어야 한다.\n"
             + f"\n[chart JSON]\n{json.dumps(facts, ensure_ascii=False)}\n"
             + draft_head
             + json.dumps(draft, ensure_ascii=False)
@@ -1790,6 +2113,7 @@ def _user_prompt(order: Dict[str, Any], chart: Dict[str, Any], duo_chart: Option
         "- 각 챕터 chips도 4개(이직·직장, 재물·사업, 연애·결혼, 건강)로 통일한다. 각 text는 44자 이내.\n"
         "- daeun_notes: 대운 8개 각각 60자 이내 메모.\n"
         + ("- compatibility: 두 사람의 궁합. 첫 문장에 '잘 맞음 / 주의 / 위험' 판정을 못 박고, compat_reference의 score와 핵심 사실을 뒤집지 말고 문장만 살려 쓴다.\n" if duo_chart else "")
+        + "- snapshot: 표지 다음 p.2 '질문 직답 + 핵심 요약'. 초안이 없으니 네가 직접 새로 쓴다. order.question 원문의 관심사를 하나씩 직접 겨냥한다(예: 결혼 인연 시기와 이직 시기). verdict(결론 한 줄: 예/아니오/조건부 중 하나로 시작하고 숫자로 된 달(예: 8월)을 반드시 넣는다, ≤46자) · answer(질문 직답 3~5문장 ≤280자: 첫 문장 결론+시기 → 원국 숫자 근거 → 지금 당장 할 행동 1가지, 사주 용어는 첫 등장에 괄호 풀이) · action(≤70자) · checks(질문이 없을 때 '올해 가장 먼저 확인할 핵심 3가지' 3개, 질문이 있어도 3개 채운다) · one_liner(질문자만의 캐릭터 비유 새로 한 줄 ≤40자) · keywords(3개 ≤12자) · best_month/warn_month(각 1개, monthly의 up/warn 달만)+이유(≤60자, ~입니다로 끝맺는 완결 문장) · cut_one/keep_one(self의 cut·keep과 같은 내용, 짧게 ≤46자). monthly·각 챕터·consult 결론과 모순 금지" + (" · 2인이므로 두 사람 관계·질문 기준 직답, compatibility 판정과 모순 금지" if duo_chart else "") + ".\n"
         + f"\n[chart JSON]\n{json.dumps(facts, ensure_ascii=False)}\n"
         + draft_head
         + json.dumps({"headline": template["headline"], "preface": template["preface"],
@@ -1802,6 +2126,12 @@ def _user_prompt(order: Dict[str, Any], chart: Dict[str, Any], duo_chart: Option
 def call_gemini(system_prompt: str, user_prompt: str, schema: Dict[str, Any], *, api_key: str,
                 model: str = "gemini-2.5-flash", timeout: int = 120, max_retries: int = 3,
                 temperature: float = 0.8, max_output_tokens: int = 16384) -> Dict[str, Any]:
+    try:
+        env_mot = int(os.environ.get("GEMINI_MAX_OUTPUT_TOKENS", "") or 0)
+        if env_mot > 0:
+            max_output_tokens = env_mot
+    except ValueError:
+        pass
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
     body = {
         "system_instruction": {"parts": [{"text": system_prompt}]},
@@ -1829,6 +2159,10 @@ def call_gemini(system_prompt: str, user_prompt: str, schema: Dict[str, Any], *,
                         text += part["text"]
             if not text:
                 raise AIGenerationError(f"Gemini 응답에 텍스트가 없습니다 (finishReason={data.get('candidates', [{}])[0].get('finishReason')})")
+            fr = (data.get("candidates") or [{}])[0].get("finishReason")
+            if fr == "MAX_TOKENS":
+                # 출력 토큰 한도에서 JSON 이 잘리면 복구할 수 없다 — 재시도 대상으로 올린다
+                raise AIGenerationError("Gemini 응답이 max_output_tokens 에서 잘렸습니다(finishReason=MAX_TOKENS)")
             return json.loads(_strip_fence(text))
         except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, json.JSONDecodeError, AIGenerationError) as e:
             last_err = e
@@ -1854,10 +2188,14 @@ def _strip_fence(text: str) -> str:
 # ---------------------------------------------------------------------------
 _TYPO_FIX = [
     ("들히세요", "들이세요"), ("들히자", "들이자"), ("되요", "돼요"), ("역활", "역할"), ("금새", "금세"),
+    ("보세오", "보세요"), ("하세오", "하세요"), ("주세오", "주세요"), ("드세오", "드세요"), ("쓰세오", "쓰세요"), ("계세오", "계세요"),
     ("몇일", "며칠"), ("오랫만에", "오랜만에"), ("왠만하면", "웬만하면"), ("뵈요", "봬요"), ("설겆이", "설거지"),
     ("어의없다", "어이없다"), ("할께요", "할게요"), ("일일히", "일일이"), ("거에요", "거예요"),
     ("그렇지 안습니다", "그렇지 않습니다"), ("안됩니다", "안 됩니다"), ("않됩니다", "않습니다"),
     ("도인을 찍", "도장을 찍"),
+    # 결론 표기 — AI가 섞어 쓰는 영어 Yes/No 를 한국어 결론(예/아니오)으로 통일
+    ("조건부 Yes", "조건부, 예"), ("조건부 No", "조건부, 아니오"), ("조건부 yes", "조건부, 예"), ("조건부 no", "조건부, 아니오"),
+    ("Yes:", "예:"), ("No:", "아니오:"), ("Yes,", "예,"), ("No,", "아니오,"),
 ]
 
 
@@ -1879,6 +2217,26 @@ def _gc(x: Any, maxn: int) -> str:
 def _str(x: Any, maxn: int, fallback: str) -> str:
     v = _gc(x, maxn) if isinstance(x, str) and x.strip() else ""
     return v or _gc(fallback, maxn)
+
+
+def _gc_short(x: Any, fallback: Any, maxn: int) -> str:
+    """p.2 요약 카드의 짧은 필드용 — 괄호 풀이까지 예산 안에 들어오면 AI 문장을,
+    풀이가 넘치면 풀이까지 담긴 템플릿 문장으로 대체한다(중간에서 어색하게 잘리지 않게)."""
+    raw = _fix_typos(x) if isinstance(x, str) else ""
+    if raw.strip():
+        g = gloss_terms(raw)
+        if len(g) <= maxn:
+            v = clip_safe(g, maxn)
+            if v:
+                return v
+        if isinstance(fallback, str) and fallback.strip():
+            v = clip_safe(gloss_terms(_fix_typos(fallback)), maxn)
+            if v:
+                return v
+        v = clip_safe(raw, maxn)
+        if v:
+            return v
+    return _gc(fallback, maxn) if isinstance(fallback, str) and fallback.strip() else ""
 
 
 def normalize_result(ai: Optional[Dict[str, Any]], tpl: Dict[str, Any], chart: Dict[str, Any],
@@ -2034,6 +2392,60 @@ def normalize_result(ai: Optional[Dict[str, Any]], tpl: Dict[str, Any], chart: D
             tcchips = {c["label"]: c["text"] for c in tc["chips"]}
             comp["chips"] = [{"label": lab, "text": _gc(str(acchips.get(lab) or tcchips.get(lab, "")), LIMITS["chip_text"])} for lab in CHIP_LABELS]
             out["compatibility"] = comp
+
+    # ------------------------------------------------------------------
+    # snapshot — 맨 앞 p.2 '질문 직답 + 핵심 요약'
+    #   · 결론·직답·한 줄 정의·키워드는 AI 값을 쓰고, 없으면 템플릿으로 채운다.
+    #   · BEST·조심 달은 최종 monthly tag 와 반드시 일치시켜 본문과 모순을 막는다.
+    #   · 점수는 렌더러가 chart.annual[0].score 를 그대로 쓴다(여기서 받지 않는다).
+    # ------------------------------------------------------------------
+    out["question"] = tpl.get("question", "")
+    tpl_snap = tpl.get("snapshot") if isinstance(tpl.get("snapshot"), dict) else {}
+    ai_snap = ai.get("snapshot") if isinstance(ai.get("snapshot"), dict) else {}
+    snap: Dict[str, Any] = {
+        "verdict": _gc_short(ai_snap.get("verdict"), tpl_snap.get("verdict", ""), LIMITS["snap_verdict"]),
+        "answer": _str(ai_snap.get("answer"), LIMITS["snap_answer"], tpl_snap.get("answer", "")),
+        "action": _gc_short(ai_snap.get("action"), tpl_snap.get("action", ""), LIMITS["snap_action"]),
+        "one_liner": _gc_short(ai_snap.get("one_liner"), tpl_snap.get("one_liner", ""), LIMITS["snap_one_liner"]),
+        "cut_one": _gc_short(ai_snap.get("cut_one"), tpl_snap.get("cut_one", ""), LIMITS["snap_cut"]),
+        "keep_one": _gc_short(ai_snap.get("keep_one"), tpl_snap.get("keep_one", ""), LIMITS["snap_cut"]),
+    }
+    kws = [_gc(k, LIMITS["snap_keyword"]) for k in (ai_snap.get("keywords") or []) if isinstance(k, str) and k.strip()]
+    kws = [k for k in kws if k]
+    for k in (tpl_snap.get("keywords") or []):
+        if len(kws) >= 3:
+            break
+        if isinstance(k, str) and k.strip():
+            kws.append(_gc(k, LIMITS["snap_keyword"]))
+    snap["keywords"] = kws[:3]
+    final_monthly = {int(m["month"]): m.get("tag") for m in out["monthly"]}
+
+    def _valid_month(v: Any, want: str) -> Optional[int]:
+        try:
+            mv = int(v)
+        except (TypeError, ValueError):
+            return None
+        return mv if 1 <= mv <= 12 and final_monthly.get(mv) == want else None
+
+    fb_best, fb_warn = _snapshot_months(chart, out["monthly"])
+    best_m = _valid_month(ai_snap.get("best_month"), "up") or _valid_month(tpl_snap.get("best_month"), "up") or fb_best
+    warn_m = _valid_month(ai_snap.get("warn_month"), "warn") or _valid_month(tpl_snap.get("warn_month"), "warn") or fb_warn
+    if warn_m == best_m:
+        alt = next((m for m in final_monthly if final_monthly.get(m) == "warn" and m != best_m), None)
+        warn_m = alt or next(m for m in range(1, 13) if m != best_m)
+    snap["best_month"], snap["warn_month"] = int(best_m), int(warn_m)
+    snap["best_reason"] = _gc_short(ai_snap.get("best_reason"), tpl_snap.get("best_reason", ""), LIMITS["snap_reason"])
+    snap["warn_reason"] = _gc_short(ai_snap.get("warn_reason"), tpl_snap.get("warn_reason", ""), LIMITS["snap_reason"])
+    ai_checks = ai_snap.get("checks") if isinstance(ai_snap.get("checks"), list) else []
+    tpl_checks = tpl_snap.get("checks") if isinstance(tpl_snap.get("checks"), list) else []
+    checks: List[Dict[str, str]] = []
+    for i in range(3):
+        ac = ai_checks[i] if i < len(ai_checks) and isinstance(ai_checks[i], dict) else {}
+        tc = tpl_checks[i] if i < len(tpl_checks) and isinstance(tpl_checks[i], dict) else {}
+        checks.append({"title": _heading(ac.get("title"), LIMITS["snap_check_title"], tc.get("title", "")),
+                       "text": _gc_short(ac.get("text"), tc.get("text", ""), LIMITS["snap_check_text"])})
+    snap["checks"] = checks
+    out["snapshot"] = snap
     return _apply_glossary_all(out)
 
 
@@ -2080,7 +2492,20 @@ def _prose_strings(ch: Dict[str, Any]) -> List[str]:
         for s in (comp.get("sections") or []):
             if isinstance(s, dict):
                 out += [s.get("body") or ""]
+    sn = ch.get("snapshot")
+    if isinstance(sn, dict):
+        out += [sn.get("verdict") or "", sn.get("answer") or "", sn.get("action") or "", sn.get("one_liner") or "",
+                sn.get("best_reason") or "", sn.get("warn_reason") or "", sn.get("cut_one") or "", sn.get("keep_one") or ""]
+        out += [x for x in (sn.get("keywords") or []) if isinstance(x, str)]
+        for c2 in (sn.get("checks") or []):
+            if isinstance(c2, dict):
+                out += [c2.get("title") or "", c2.get("text") or ""]
     return [x for x in out if isinstance(x, str) and x.strip()]
+
+
+def count_truncation_defects(ch: Dict[str, Any]) -> int:
+    """AI 원문에서 조사·연결어미 + 마침표로 끊긴 문장('…이직과.')의 개수(재생성 판단용)."""
+    return sum(1 for t in _prose_strings(ch) if has_broken_tail(t))
 
 
 def count_tone_violations(ch: Dict[str, Any]) -> int:
@@ -2126,7 +2551,7 @@ def generate_chapters(order: Dict[str, Any], chart: Dict[str, Any], duo_chart: O
                 if best_ai is None:
                     raise
                 break
-            v = count_tone_violations(cand)
+            v = count_tone_violations(cand) + count_truncation_defects(cand)
             if v < best_v:
                 best_ai, best_v = cand, v
             if v == 0:
@@ -2134,7 +2559,8 @@ def generate_chapters(order: Dict[str, Any], chart: Dict[str, Any], duo_chart: O
             retried = True
         ai, v1 = best_ai, best_v
         out = normalize_result(ai, template, chart, duo=duo, generated_by="gemini", model=mdl)
-        out["meta"]["toneViolations"] = v1
+        out["meta"]["toneViolations"] = count_tone_violations(ai or {})
+        out["meta"]["truncationViolations"] = count_truncation_defects(ai or {})
         out["meta"]["toneRetried"] = retried
         return out
     except Exception as e:  # noqa: BLE001

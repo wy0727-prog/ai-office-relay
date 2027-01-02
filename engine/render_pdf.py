@@ -103,6 +103,49 @@ DOC_CSS_EXTRA = """
 .score-bar { position: relative; height: 3.2mm; border-radius: 99mm; background: #E4DAC8; overflow: hidden; }
 .score-bar i { position: absolute; left: 0; top: 0; height: 100%; border-radius: 99mm; background: linear-gradient(90deg, #B69354 0%, #3A6B52 100%); }
 .mini-note { font-family: var(--sans); font-size: 5.9pt; color: var(--ink-3); }
+/* ---- v3 p.2 질문 직답 + 핵심 요약 ---- */
+.snap-top { position: relative; background: linear-gradient(155deg, #241E17 0%, #17140F 100%); color: #EFE6D6; border-radius: 2.4mm; padding: 3.2mm 4mm 3.2mm; border: 0.45pt solid #3B3020; }
+.snap-top::before { content: ''; position: absolute; inset: 1.3mm; border: 0.35pt solid rgba(182,147,84,.32); border-radius: 1.8mm; pointer-events: none; }
+.snap-top-h { position: relative; font-family: var(--sans); font-size: 6.4pt; font-weight: 700; letter-spacing: .14em; color: #E0BE7C; }
+.snap-q { position: relative; margin-top: 1.7mm; padding-left: 3mm; border-left: 0.7mm solid var(--seal); font-family: var(--serif); font-size: 8.5pt; line-height: 1.52; color: #F4EBDD; }
+.snap-q cite { display: block; margin-top: 0.6mm; font-family: var(--sans); font-style: normal; font-size: 5.5pt; letter-spacing: .08em; color: #9C8A69; }
+.snap-rule { height: 0; border-top: 0.4pt solid rgba(182,147,84,.32); margin: 2.1mm 0 1.7mm; }
+.snap-verdict { position: relative; font-family: var(--serif); font-size: 12.6pt; font-weight: 700; line-height: 1.28; color: #F2D391; letter-spacing: -0.01em; }
+.snap-answer { position: relative; margin-top: 1.4mm; font-size: 8.1pt; line-height: 1.64; color: #E3D8C5; word-break: keep-all; }
+.snap-action { position: relative; margin-top: 2.2mm; display: flex; align-items: baseline; gap: 2mm; padding: 1.3mm 2.4mm; border-radius: 1.4mm; background: rgba(182,147,84,.14); border: 0.35pt solid rgba(182,147,84,.3); }
+.snap-action b { flex: none; font-family: var(--sans); font-size: 5.9pt; font-weight: 700; letter-spacing: .08em; color: #E7C987; white-space: nowrap; }
+.snap-action span { font-family: var(--serif); font-size: 7.7pt; line-height: 1.45; color: #F4EBDD; }
+.snap-checks { position: relative; margin-top: 1.8mm; display: flex; flex-direction: column; gap: 1.5mm; }
+.snap-check { display: flex; gap: 2mm; align-items: flex-start; }
+.snap-check > i { flex: none; display: inline-grid; place-items: center; width: 4.8mm; height: 4.8mm; border-radius: 50%; background: var(--brass); color: #1F1B16; font-family: var(--hanja); font-style: normal; font-size: 6.6pt; font-weight: 700; margin-top: 0.3mm; }
+.snap-check b { display: block; font-family: var(--serif); font-size: 8.8pt; font-weight: 700; color: #F4EBDD; line-height: 1.35; }
+.snap-check span { display: block; font-size: 7.6pt; line-height: 1.5; color: #D6CCBB; }
+.snap-sec { display: flex; align-items: baseline; justify-content: space-between; margin: 3mm 0 1.4mm; }
+.snap-sec b { font-family: var(--serif); font-size: 10.4pt; font-weight: 700; color: var(--ink); }
+.snap-sec span { font-family: var(--sans); font-size: 5.8pt; font-weight: 700; letter-spacing: .1em; color: var(--brass-3); }
+.snap-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 2mm; }
+.snap-card { border-radius: 2.2mm; padding: 2.2mm 2.7mm 2.3mm; border: 0.45pt solid var(--line); background: var(--card); min-width: 0; display: flex; flex-direction: column; }
+.snap-card > small { display: block; font-family: var(--sans); font-size: 5.9pt; font-weight: 700; letter-spacing: .08em; color: var(--brass-3); }
+.snap-card.sb-brass { background: #F8F2E6; border-color: #E2D2B1; }
+.snap-card.sb-green { background: #F1F5F0; border-color: #C9D8CD; }
+.snap-card.sb-red { background: #FBF1EC; border-color: #E9C9BE; }
+.snap-def { margin-top: 1.1mm; font-family: var(--serif); font-size: 10.2pt; font-weight: 700; line-height: 1.42; color: var(--ink); letter-spacing: -0.01em; }
+.snap-score { margin-top: 0.8mm; display: flex; align-items: baseline; gap: 0.8mm; }
+.snap-score b { font-family: var(--serif); font-size: 19pt; font-weight: 700; line-height: 1; color: var(--ink); }
+.snap-score i { font-family: var(--serif); font-style: normal; font-size: 8.4pt; font-weight: 700; color: var(--ink-2); }
+.snap-score em { font-family: var(--sans); font-style: normal; font-size: 6.4pt; font-weight: 600; color: var(--ink-3); margin-left: 0.6mm; }
+.snap-card .score-bar { margin-top: 1.3mm; }
+.snap-kws { margin-top: 1.6mm; display: flex; flex-wrap: wrap; gap: 1mm; }
+.snap-kw { display: inline-block; font-family: var(--serif); font-size: 7.2pt; font-weight: 700; color: var(--ink); background: #F1E8D6; border: 0.35pt solid var(--line-2); border-radius: 99mm; padding: 0.5mm 2mm; line-height: 1.4; }
+.snap-mo { display: flex; gap: 1.8mm; align-items: flex-start; margin-top: 1.5mm; }
+.snap-mo b { flex: none; display: inline-grid; place-items: center; min-width: 10.5mm; height: 6.4mm; padding: 0 1.2mm; border-radius: 1.2mm; font-family: var(--serif); font-size: 9.2pt; font-weight: 700; line-height: 1; }
+.snap-mo b.up { background: #2F4C3D; color: #E6F0E4; }
+.snap-mo b.warn { background: #8E3328; color: #FBEDE3; }
+.snap-mo b.cut { background: #B5503A; color: #FFF3EA; font-size: 7pt; }
+.snap-mo b.keep { background: #3A6B52; color: #EFF6EE; font-size: 7pt; }
+.snap-mo em { display: block; font-family: var(--sans); font-style: normal; font-size: 5.4pt; font-weight: 700; letter-spacing: .06em; color: var(--ink-3); line-height: 1.3; }
+.snap-mo span { display: block; font-size: 7.1pt; line-height: 1.42; color: var(--ink); }
+.snap-bridge { margin-top: 2.2mm; padding-top: 1.6mm; border-top: 0.45pt solid var(--line-2); font-family: var(--serif); font-size: 7.9pt; line-height: 1.5; color: var(--ink-2); text-align: center; }
 """
 
 MEASURE_JS = r"""
@@ -1248,6 +1291,85 @@ def page_summary_compact(chart: Dict[str, Any], ch: Dict[str, Any]) -> Dict[str,
     return {"key": "summary", "label": "핵심 요약 · SUMMARY", "body": body}
 
 
+def page_snapshot(chart: Dict[str, Any], ch: Dict[str, Any]) -> Dict[str, Any]:
+    """v3 — 표지 바로 다음 p.2 '질문 직답 + 핵심 요약' (basic·premium·duo 공통 · 1쪽).
+
+    상단: 신청서 질문 원문 + 결론부터 두괄식 직답(질문이 없으면 '올해 가장 먼저 확인해야 할 핵심 3가지')
+    중단: 한눈에 보는 핵심 요약 4칸(한 줄 정의 · 2027 키워드 3개&총점 · BEST/조심 달 · 끊을 것/잡을 것)
+    하단: 본문 브리지 1줄
+    """
+    snap = ch.get("snapshot") if isinstance(ch.get("snapshot"), dict) else {}
+    q = str(ch.get("question") or "").strip()
+    ty = chart["target_year"]
+    ty_gz = chart["target_year_ganji"]
+    an = next((a for a in chart["annual"] if int(a.get("year", 0)) == int(ty)), chart["annual"][0])
+    score = max(0, min(100, int(an.get("score", 0))))
+    verdict = E(snap.get("verdict", ""))
+    answer = E(snap.get("answer", ""))
+    action = E(snap.get("action", ""))
+    one_liner = E(snap.get("one_liner", ""))
+    best_m = int(snap.get("best_month", 0) or 0)
+    warn_m = int(snap.get("warn_month", 0) or 0)
+    best_reason = E(snap.get("best_reason", ""))
+    warn_reason = E(snap.get("warn_reason", ""))
+    cut_one = E(snap.get("cut_one", ""))
+    keep_one = E(snap.get("keep_one", ""))
+    kws = [E(k) for k in (snap.get("keywords") or [])][:3]
+
+    if q:
+        q_html = "<br>".join(E(line) for line in q.splitlines() if line.strip())
+        top_title = "당신의 질문에 대한 핵심 답"
+        top_body = f'''  <div class="snap-q">“{q_html}”<cite>신청서에 남겨 주신 질문 원문</cite></div>
+  <div class="snap-rule"></div>
+  <div class="snap-verdict">{verdict}</div>
+  <p class="snap-answer">{answer}</p>
+  <div class="snap-action"><b>지금 당장 할 행동 1가지</b><span>{action}</span></div>'''
+        chip = "질문 직답"
+    else:
+        chk_html = ""
+        for i, c in enumerate((snap.get("checks") or [])[:3]):
+            if isinstance(c, dict):
+                chk_html += (f'<div class="snap-check"><i>{STAGE_HANJA[i]}</i><div>'
+                             f'<b>{E(c.get("title", ""))}</b><span>{E(c.get("text", ""))}</span></div></div>')
+        top_title = f"{ty}년, 가장 먼저 확인해야 할 핵심 3가지"
+        top_body = f'''  <div class="snap-verdict">{verdict}</div>
+  <div class="snap-checks">{chk_html}</div>
+  <div class="snap-action"><b>지금 당장 할 행동 1가지</b><span>{action}</span></div>'''
+        chip = f"{ty}년 핵심"
+    kw_html = "".join(f'<span class="snap-kw">{k}</span>' for k in kws)
+    body = f'''
+{ch_head_min("먼저 보는 답 · THE ANSWER", "질문 직답 · 핵심 요약", chip=chip)}
+<section class="snap-top">
+  <div class="snap-top-h">{E(top_title)}</div>
+  {top_body}
+</section>
+<div class="snap-sec"><b>한눈에 보는 핵심 요약</b><span>AT A GLANCE · {ty} {E(ty_gz)}</span></div>
+<div class="snap-grid">
+  <div class="snap-card sb-brass">
+    <small>당신의 한 줄 정의</small>
+    <div class="snap-def">{one_liner}</div>
+  </div>
+  <div class="snap-card sb-plain">
+    <small>{ty}년 키워드 3개 &amp; 총점</small>
+    <div class="snap-score"><b>{score}</b><i>점</i><em>/ 100점</em></div>
+    <div class="score-bar"><i style="width:{score}%"></i></div>
+    <div class="snap-kws">{kw_html}</div>
+  </div>
+  <div class="snap-card sb-green">
+    <small>BEST 달 · 조심할 달</small>
+    <div class="snap-mo"><b class="up">{best_m}월</b><div><em>BEST · 기회</em><span>{best_reason}</span></div></div>
+    <div class="snap-mo"><b class="warn">{warn_m}월</b><div><em>조심 · 주의</em><span>{warn_reason}</span></div></div>
+  </div>
+  <div class="snap-card sb-red">
+    <small>당장 끊을 것 1개 / 잡을 것 1개</small>
+    <div class="snap-mo"><b class="cut">끊기</b><div><em>당장 끊을 것</em><span>{cut_one}</span></div></div>
+    <div class="snap-mo"><b class="keep">잡기</b><div><em>당장 잡을 것</em><span>{keep_one}</span></div></div>
+  </div>
+</div>
+<p class="snap-bridge">이 결론이 왜 나왔는지, 아래 본문에서 원국 근거와 월별 실행법까지 하나씩 풀어 드립니다.</p>'''
+    return {"key": "snapshot", "label": "질문 직답 · 핵심 요약", "body": body}
+
+
 def page_colophon(chart: Dict[str, Any], ch: Dict[str, Any], total_for_text: str, edition: str) -> Dict[str, Any]:
     p = chart["pillars"]
     y = chart["yongsin"]
@@ -1357,7 +1479,8 @@ def compat_pages(chart_a: Dict[str, Any], chart_b: Dict[str, Any], compt: Dict[s
 # ---------------------------------------------------------------------------
 def build_book(bk: str, chart: Dict[str, Any], ch: Dict[str, Any], tier: str, pkg_name: str,
                book_note: str = "", compat: Optional[Dict[str, Any]] = None,
-               compat_charts: Optional[Tuple[Dict[str, Any], Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
+               compat_charts: Optional[Tuple[Dict[str, Any], Dict[str, Any]]] = None,
+               with_snapshot: bool = True) -> List[Dict[str, Any]]:
     """한 사람분 페이지 목록에 key prefix `bk` 를 붙여 반환."""
     pages: List[Dict[str, Any]] = []
 
@@ -1366,6 +1489,9 @@ def build_book(bk: str, chart: Dict[str, Any], ch: Dict[str, Any], tier: str, pk
         pages.append(p)
 
     add(page_cover(chart, ch, pkg_name, tier, book_note))
+    # v3 — 표지 바로 다음 p.2: 질문 직답 + 핵심 요약(전 상품 공통). duo 는 합본 맨 앞(제1권)에만 1장.
+    if with_snapshot:
+        add(page_snapshot(chart, ch))
 
     if tier == "basic":
         # 기본 분석(9,900원) — 최소 5~6쪽. 질문·집중 분야가 있으면 전용 심층 풀이 1쪽을 더한다(보통 8쪽).
@@ -1407,9 +1533,12 @@ def build_book(bk: str, chart: Dict[str, Any], ch: Dict[str, Any], tier: str, pk
         p["key"] = f"{bk}-{p['key']}"
 
     # TOC parts (제목은 chapters JSON 에서)
-    parts: List[Dict[str, str]] = [
+    parts: List[Dict[str, str]] = []
+    if with_snapshot:
+        parts.append({"no": "먼저", "title": "질문 직답 · 한눈에 보는 핵심 요약", "desc": "질문에 대한 결론 · BEST/조심 달 · 끊고 잡을 것", "key": f"{bk}-snapshot"})
+    parts.append(
         {"no": "도입", "title": "사주원국표 · 오행 분포와 음양", "desc": "여덟 글자 · 십성 · 십이운성 · 신살 · 합계 100.0% 검증", "key": f"{bk}-wonguk"},
-    ]
+    )
     for c in ch["chapters"]:
         key = f"{bk}-ch-{c['no']}" if 3 <= c["no"] <= 8 else (
             f"{bk}-self-a" if c["no"] == 1 else f"{bk}-golden-a" if c["no"] == 2
@@ -1433,7 +1562,7 @@ def build_document(order: Dict[str, Any], chart: Dict[str, Any], chapters: Dict[
         pages.extend(build_book("b1", chart, chapters, "duo", pkg_name, "제1권", compat=chapters.get("compatibility")))
         compt = chapters.get("compatibility") or {}
         pages.extend(compat_pages(chart, duo["chart"], compt))
-        pages.extend(build_book("b2", duo["chart"], duo["chapters"], "duo", pkg_name, "제2권"))
+        pages.extend(build_book("b2", duo["chart"], duo["chapters"], "duo", pkg_name, "제2권", with_snapshot=False))
     elif tier == "basic":
         pages.extend(build_book("b1", chart, chapters, "basic", pkg_name))
     else:
