@@ -639,8 +639,8 @@ TONE_RULES = """
 
 SNAPSHOT_RULES = """[맨 앞 '질문 직답 + 핵심 요약' 페이지(snapshot) — 본문과 절대 모순 없이, 같은 JSON 안에서 함께 쓴다]
 1. snapshot은 표지 바로 다음 p.2 한 쪽에 실린다. 고객이 가장 먼저 읽는 답이므로 돌려 말하지 않고 결론부터 꽂는다.
-2. snapshot.verdict: 질문이 있으면 '예' / '아니오' / '조건부' 중 하나로 시작하는 결론 한 줄에 구체적 시기를 숫자로 된 달(예: 8월, 11월)로 박는다(≤46자). '하반기'처럼 뭉뚱그린 말만 쓰지 않는다. 질문 원문의 관심사가 여러 개면(예: 결혼 인연 시기 + 이직 시기) answer 에서 하나씩 모두 직접 겨냥한다. 질문이 없으면 target_year 한 해의 결론을 같은 형식으로 쓴다.
-3. snapshot.answer: 질문 직답 3~5문장(≤280자). 첫 문장은 결론과 시기, 다음은 핵심 이유(원국 숫자·오행), 마지막은 지금 당장 할 행동 1가지. 차분하고 단호한 존댓말, 직설 톤, 사주 용어는 첫 등장에 괄호 생활어 풀이. 질문이 없으면 target_year 한 해의 결론을 쓴다.
+2. snapshot.verdict: 질문이 있으면 '예/아니오' 같은 꼬리표나 물러선 표현 없이 결론부터 단호한 한 줄로 자른다. '재물도 연애도 8월이 승부처입니다.', '8~9월에 인연과 이직 판이 열립니다.', '상반기는 잠그고 하반기에 움직이세요.'처럼 구체적 시기를 숫자로 된 달(예: 8월, 11월)로 박아 끝낸다(≤46자). '하반기'처럼 뭉뚱그린 말만 쓰지 않는다. 질문 원문의 관심사가 여러 개면(예: 결혼 인연 시기 + 이직 시기) answer 에서 하나씩 모두 직접 겨냥한다. 질문이 없으면 target_year 한 해의 결론을 같은 형식으로 쓴다.
+3. snapshot.answer: 질문 직답 3~5문장(≤280자). 첫 문장부터 결론과 시기로 단호하게 자른다. 다음은 핵심 이유(원국 숫자·오행), 마지막은 지금 당장 할 행동 1가지. 차분하고 단호한 존댓말, 직설 톤, 사주 용어는 첫 등장에 괄호 생활어 풀이. 질문에 대한 답을 '~할 수도 있고 ~할 수도 있다'처럼 양다리로 흐리지 않는다. 질문이 없으면 target_year 한 해의 결론을 쓴다.
 4. snapshot.action: 지금 당장 할 행동 1가지(≤70자).
 5. snapshot.checks: 질문이 비어 있는 주문에서 '올해 가장 먼저 확인해야 할 핵심 3가지'로 쓰인다. 3개 각각 title(≤20자)·text(≤70자). 질문이 있어도 3개를 채운다.
 6. snapshot.one_liner: '당신의 한 줄 정의' — 쉬운 캐릭터 비유 한 문장(≤40자).
@@ -743,8 +743,8 @@ def _gemini_schema(duo: bool, with_consult: bool = False) -> Dict[str, Any]:
         "title": {"type": "STRING", "description": "≤20자 제목"},
         "text": {"type": "STRING", "description": "≤70자 설명, 생활어 풀이·직설 톤"}}, "required": ["title", "text"]}
     snapshot = {"type": "OBJECT", "properties": {
-        "verdict": {"type": "STRING", "description": "결론 한 줄(≤46자). 예/아니오/조건부 중 하나로 시작하고 구체적 시기(몇 월)를 박는다"},
-        "answer": {"type": "STRING", "description": "질문 직답 3~5문장(≤280자). 결론+시기 → 핵심 이유(원국 숫자) → 지금 당장 할 행동 1가지. 존댓말·직설·용어 풀이"},
+        "verdict": {"type": "STRING", "description": "결론 한 줄(≤46자). '재물도 연애도 8월이 승부처입니다.'처럼 시기(몇 월)를 박아 단호하게 자른다. '예/아니오' 꼬리표·물러선 표현 금지"},
+        "answer": {"type": "STRING", "description": "질문 직답 3~5문장(≤280자). 첫 문장부터 결론+시기로 단호하게 → 핵심 이유(원국 숫자) → 지금 당장 할 행동 1가지. 존댓말·직설·용어 풀이"},
         "action": {"type": "STRING", "description": "지금 당장 할 행동 1가지 ≤70자"},
         "checks": {"type": "ARRAY", "items": snapshot_check, "description": "정확히 3개: 질문이 없을 때 '올해 가장 먼저 확인해야 할 핵심 3가지'"},
         "one_liner": {"type": "STRING", "description": "당신의 한 줄 정의 — 쉬운 캐릭터 비유 ≤40자"},
@@ -1741,24 +1741,24 @@ def build_snapshot(order: Dict[str, Any], chart: Dict[str, Any], chapters: List[
         cscore = int(comp.get("score", 50))
         clabel = "잘 맞음" if cscore >= 60 else ("주의" if cscore >= 45 else "위험")
         if q:
-            verdict = clip_safe((f"조건부 · 궁합 {cscore}점({clabel}), 문은 {best_m}월" if first_up
-                                 else f"조건부 · 궁합 {cscore}점({clabel})"), LIMITS["snap_verdict"])
+            verdict = clip_safe((f"궁합 {cscore}점({clabel}), 둘의 문은 {best_m}월입니다" if first_up
+                                 else f"궁합 {cscore}점({clabel}), 지금은 관계를 다질 때입니다"), LIMITS["snap_verdict"])
             ans_lines = " ".join(_ans(lab) for lab in labels)
             answer = clip_safe(
                 f"두 사람 궁합은 {cscore}점으로 {clabel}입니다. {ans_lines} "
                 f"{ty}년 {gz}년 {seun} 온도는 {score}점이고, 밀 달은 {up_txt}, 멈출 달은 {warn_txt}입니다. {action}.", LIMITS["snap_answer"])
         else:
-            verdict = clip_safe(f"조건부 · 궁합 {cscore}점({clabel}), {ty}년은 밀고 접는 해", LIMITS["snap_verdict"])
+            verdict = clip_safe(f"궁합 {cscore}점({clabel}), 승부는 {best_m}월입니다", LIMITS["snap_verdict"])
             answer = clip_safe(
                 f"두 사람 궁합은 {cscore}점으로 {clabel}입니다. {comp.get('lead', '')} "
                 f"{ty}년 {gz}년 {seun} 온도는 {score}점이고, 밀 달은 {up_txt}, 멈출 달은 {warn_txt}입니다. {action}.", LIMITS["snap_answer"])
     elif q:
         if dec == "GO":
-            verdict = clip_safe(f"예, 밀어도 됩니다 · 문은 {best_m}월", LIMITS["snap_verdict"])
+            verdict = clip_safe(f"{best_m}월이 승부처입니다 · 밀어도 됩니다", LIMITS["snap_verdict"])
         elif dec == "HOLD":
-            verdict = clip_safe(f"조건부 · {best_m}월에만 움직이세요", LIMITS["snap_verdict"])
+            verdict = clip_safe(f"{best_m}월에만 움직이고 나머지는 잠그세요", LIMITS["snap_verdict"])
         else:
-            verdict = clip_safe(f"아니오 · 다음 문은 {top_years[0]['year']}년", LIMITS["snap_verdict"])
+            verdict = clip_safe(f"지금 자리는 접고, 승부는 {top_years[0]['year']}년입니다", LIMITS["snap_verdict"])
         if len(labels) > 1:
             ans_lines = " ".join(f"{lab} · {_ans(lab)}" for lab in labels)
         else:
@@ -1767,11 +1767,11 @@ def build_snapshot(order: Dict[str, Any], chart: Dict[str, Any], chapters: List[
             f"{ans_lines} {ty}년 {gz}년 {seun} 온도는 {score}점이고, 밀 달은 {up_txt}, 멈출 달은 {warn_txt}입니다. {action}.", LIMITS["snap_answer"])
     else:
         if dec == "GO":
-            verdict = clip_safe(f"조건부 예 · {best_m}월에 밀고 {warn_m}월에 접는다", LIMITS["snap_verdict"])
+            verdict = clip_safe(f"{best_m}월에 밀고 {warn_m}월에 접으세요", LIMITS["snap_verdict"])
         elif dec == "HOLD":
-            verdict = clip_safe(f"조건부 · {best_m}월에만 밀고 나머지는 접는다", LIMITS["snap_verdict"])
+            verdict = clip_safe(f"{best_m}월에만 밀고 나머지는 접으세요", LIMITS["snap_verdict"])
         else:
-            verdict = clip_safe(f"아니오 · {ty}년은 버티고 {top_years[0]['year']}년에 옮긴다", LIMITS["snap_verdict"])
+            verdict = clip_safe(f"{ty}년은 버티고, 승부는 {top_years[0]['year']}년입니다", LIMITS["snap_verdict"])
         answer = clip_safe(
             f"{ty} {gz}년 {seun} 온도는 {score}점입니다. 밀 달은 {up_txt}, 멈출 달은 {warn_txt}입니다. "
             f"용신 {y['yong']}{josa(y['yong'], '을')} 채우고 기신 {y['gi']}{josa(y['gi'], '을')} 끊는 한 해로 쓰세요. {action}.", LIMITS["snap_answer"])
@@ -2085,7 +2085,7 @@ def _user_prompt(order: Dict[str, Any], chart: Dict[str, Any], duo_chart: Option
             "  8) luck(no 8): 개운과 실천 조언. sections 3개(각 160~220자). 첫 절은 '이번 주에 끊을 것 1개 / 시작할 것 1개 / 절대 하지 말 것 1개'로 쓴다.\n"
             "- monthly, roadmap, year_chips, daeun_notes, compatibility, 각 챕터 chips는 빈 배열([])로 둔다.\n"
             + consult_txt
-            + "- snapshot: 표지 다음 p.2 '질문 직답 + 핵심 요약'. 초안이 없으니 네가 직접 새로 쓴다. order.question 원문의 관심사를 하나씩 직접 겨냥한다(예: 결혼 인연 시기와 이직 시기). verdict(결론 한 줄: 예/아니오/조건부 중 하나로 시작하고 숫자로 된 달(예: 8월)을 반드시 넣는다, ≤46자) · answer(질문 직답 3~5문장 ≤280자: 첫 문장 결론+시기 → 원국 숫자 근거 → 지금 당장 할 행동 1가지, 사주 용어는 첫 등장에 괄호 풀이) · action(≤70자) · checks(질문이 없을 때 '올해 가장 먼저 확인할 핵심 3가지' 3개, 질문이 있어도 3개 채운다) · one_liner(질문자만의 캐릭터 비유 새로 한 줄 ≤40자) · keywords(3개 ≤12자) · best_month/warn_month(각 1개, monthly의 up/warn 달만)+이유(≤60자, ~입니다로 끝맺는 완결 문장) · cut_one/keep_one(self의 cut·keep과 같은 내용, 짧게 ≤46자). 기본 분석이면 consult.lead·verdict와 같은 결론이어야 한다.\n"
+            + "- snapshot: 표지 다음 p.2 '질문 직답 + 핵심 요약'. 초안이 없으니 네가 직접 새로 쓴다. order.question 원문의 관심사를 하나씩 직접 겨냥한다(예: 결혼 인연 시기와 이직 시기). verdict(결론 한 줄: '재물도 연애도 8월이 승부처입니다.', '8~9월에 인연과 이직 판이 열립니다.', '상반기는 잠그고 하반기에 움직이세요.'처럼 '예/아니오' 꼬리표 없이 숫자로 된 달(예: 8월)로 시기를 박아 단호하게 자른다, ≤46자) · answer(질문 직답 3~5문장 ≤280자: 첫 문장 결론+시기 → 원국 숫자 근거 → 지금 당장 할 행동 1가지, 사주 용어는 첫 등장에 괄호 풀이) · action(≤70자) · checks(질문이 없을 때 '올해 가장 먼저 확인할 핵심 3가지' 3개, 질문이 있어도 3개 채운다) · one_liner(질문자만의 캐릭터 비유 새로 한 줄 ≤40자) · keywords(3개 ≤12자) · best_month/warn_month(각 1개, monthly의 up/warn 달만)+이유(≤60자, ~입니다로 끝맺는 완결 문장) · cut_one/keep_one(self의 cut·keep과 같은 내용, 짧게 ≤46자). 기본 분석이면 consult.lead·verdict와 같은 결론이어야 한다.\n"
             + f"\n[chart JSON]\n{json.dumps(facts, ensure_ascii=False)}\n"
             + draft_head
             + json.dumps(draft, ensure_ascii=False)
@@ -2113,7 +2113,7 @@ def _user_prompt(order: Dict[str, Any], chart: Dict[str, Any], duo_chart: Option
         "- 각 챕터 chips도 4개(이직·직장, 재물·사업, 연애·결혼, 건강)로 통일한다. 각 text는 44자 이내.\n"
         "- daeun_notes: 대운 8개 각각 60자 이내 메모.\n"
         + ("- compatibility: 두 사람의 궁합. 첫 문장에 '잘 맞음 / 주의 / 위험' 판정을 못 박고, compat_reference의 score와 핵심 사실을 뒤집지 말고 문장만 살려 쓴다.\n" if duo_chart else "")
-        + "- snapshot: 표지 다음 p.2 '질문 직답 + 핵심 요약'. 초안이 없으니 네가 직접 새로 쓴다. order.question 원문의 관심사를 하나씩 직접 겨냥한다(예: 결혼 인연 시기와 이직 시기). verdict(결론 한 줄: 예/아니오/조건부 중 하나로 시작하고 숫자로 된 달(예: 8월)을 반드시 넣는다, ≤46자) · answer(질문 직답 3~5문장 ≤280자: 첫 문장 결론+시기 → 원국 숫자 근거 → 지금 당장 할 행동 1가지, 사주 용어는 첫 등장에 괄호 풀이) · action(≤70자) · checks(질문이 없을 때 '올해 가장 먼저 확인할 핵심 3가지' 3개, 질문이 있어도 3개 채운다) · one_liner(질문자만의 캐릭터 비유 새로 한 줄 ≤40자) · keywords(3개 ≤12자) · best_month/warn_month(각 1개, monthly의 up/warn 달만)+이유(≤60자, ~입니다로 끝맺는 완결 문장) · cut_one/keep_one(self의 cut·keep과 같은 내용, 짧게 ≤46자). monthly·각 챕터·consult 결론과 모순 금지" + (" · 2인이므로 두 사람 관계·질문 기준 직답, compatibility 판정과 모순 금지" if duo_chart else "") + ".\n"
+        + "- snapshot: 표지 다음 p.2 '질문 직답 + 핵심 요약'. 초안이 없으니 네가 직접 새로 쓴다. order.question 원문의 관심사를 하나씩 직접 겨냥한다(예: 결혼 인연 시기와 이직 시기). verdict(결론 한 줄: '재물도 연애도 8월이 승부처입니다.', '8~9월에 인연과 이직 판이 열립니다.', '상반기는 잠그고 하반기에 움직이세요.'처럼 '예/아니오' 꼬리표 없이 숫자로 된 달(예: 8월)로 시기를 박아 단호하게 자른다, ≤46자) · answer(질문 직답 3~5문장 ≤280자: 첫 문장 결론+시기 → 원국 숫자 근거 → 지금 당장 할 행동 1가지, 사주 용어는 첫 등장에 괄호 풀이) · action(≤70자) · checks(질문이 없을 때 '올해 가장 먼저 확인할 핵심 3가지' 3개, 질문이 있어도 3개 채운다) · one_liner(질문자만의 캐릭터 비유 새로 한 줄 ≤40자) · keywords(3개 ≤12자) · best_month/warn_month(각 1개, monthly의 up/warn 달만)+이유(≤60자, ~입니다로 끝맺는 완결 문장) · cut_one/keep_one(self의 cut·keep과 같은 내용, 짧게 ≤46자). monthly·각 챕터·consult 결론과 모순 금지" + (" · 2인이므로 두 사람 관계·질문 기준 직답, compatibility 판정과 모순 금지" if duo_chart else "") + ".\n"
         + f"\n[chart JSON]\n{json.dumps(facts, ensure_ascii=False)}\n"
         + draft_head
         + json.dumps({"headline": template["headline"], "preface": template["preface"],
@@ -2194,7 +2194,6 @@ _TYPO_FIX = [
     ("그렇지 안습니다", "그렇지 않습니다"), ("안됩니다", "안 됩니다"), ("않됩니다", "않습니다"),
     ("도인을 찍", "도장을 찍"),
     # 결론 표기 — AI가 섞어 쓰는 영어 Yes/No 를 한국어 결론(예/아니오)으로 통일
-    ("조건부 Yes", "조건부, 예"), ("조건부 No", "조건부, 아니오"), ("조건부 yes", "조건부, 예"), ("조건부 no", "조건부, 아니오"),
     ("Yes:", "예:"), ("No:", "아니오:"), ("Yes,", "예,"), ("No,", "아니오,"),
 ]
 
@@ -2237,6 +2236,23 @@ def _gc_short(x: Any, fallback: Any, maxn: int) -> str:
         if v:
             return v
     return _gc(fallback, maxn) if isinstance(fallback, str) and fallback.strip() else ""
+
+
+_BANNED_CONDITIONAL = "조건부"
+
+
+def _has_banned_conditional(x: Any) -> bool:
+    return isinstance(x, str) and _BANNED_CONDITIONAL in x
+
+
+def _drop_conditional(v: Any, fallback_raw: Any, maxn: int) -> str:
+    """AI 문장에 금지어('조건부')가 남아 있으면 깔끔한 템플릿 문장으로 통째로 대체한다."""
+    if _has_banned_conditional(v):
+        fb = _gc_short(fallback_raw, "", maxn)
+        if _has_banned_conditional(fb):
+            fb = fb.replace(_BANNED_CONDITIONAL, "").strip()
+        return fb
+    return v or ""
 
 
 def normalize_result(ai: Optional[Dict[str, Any]], tpl: Dict[str, Any], chart: Dict[str, Any],
@@ -2403,21 +2419,34 @@ def normalize_result(ai: Optional[Dict[str, Any]], tpl: Dict[str, Any], chart: D
     tpl_snap = tpl.get("snapshot") if isinstance(tpl.get("snapshot"), dict) else {}
     ai_snap = ai.get("snapshot") if isinstance(ai.get("snapshot"), dict) else {}
     snap: Dict[str, Any] = {
-        "verdict": _gc_short(ai_snap.get("verdict"), tpl_snap.get("verdict", ""), LIMITS["snap_verdict"]),
-        "answer": _str(ai_snap.get("answer"), LIMITS["snap_answer"], tpl_snap.get("answer", "")),
-        "action": _gc_short(ai_snap.get("action"), tpl_snap.get("action", ""), LIMITS["snap_action"]),
-        "one_liner": _gc_short(ai_snap.get("one_liner"), tpl_snap.get("one_liner", ""), LIMITS["snap_one_liner"]),
-        "cut_one": _gc_short(ai_snap.get("cut_one"), tpl_snap.get("cut_one", ""), LIMITS["snap_cut"]),
-        "keep_one": _gc_short(ai_snap.get("keep_one"), tpl_snap.get("keep_one", ""), LIMITS["snap_cut"]),
+        "verdict": _drop_conditional(_gc_short(ai_snap.get("verdict"), tpl_snap.get("verdict", ""), LIMITS["snap_verdict"]),
+                                     tpl_snap.get("verdict", ""), LIMITS["snap_verdict"]),
+        "answer": _drop_conditional(_str(ai_snap.get("answer"), LIMITS["snap_answer"], tpl_snap.get("answer", "")),
+                                    tpl_snap.get("answer", ""), LIMITS["snap_answer"]),
+        "action": _drop_conditional(_gc_short(ai_snap.get("action"), tpl_snap.get("action", ""), LIMITS["snap_action"]),
+                                    tpl_snap.get("action", ""), LIMITS["snap_action"]),
+        "one_liner": _drop_conditional(_gc_short(ai_snap.get("one_liner"), tpl_snap.get("one_liner", ""), LIMITS["snap_one_liner"]),
+                                       tpl_snap.get("one_liner", ""), LIMITS["snap_one_liner"]),
+        "cut_one": _drop_conditional(_gc_short(ai_snap.get("cut_one"), tpl_snap.get("cut_one", ""), LIMITS["snap_cut"]),
+                                     tpl_snap.get("cut_one", ""), LIMITS["snap_cut"]),
+        "keep_one": _drop_conditional(_gc_short(ai_snap.get("keep_one"), tpl_snap.get("keep_one", ""), LIMITS["snap_cut"]),
+                                      tpl_snap.get("keep_one", ""), LIMITS["snap_cut"]),
     }
     kws = [_gc(k, LIMITS["snap_keyword"]) for k in (ai_snap.get("keywords") or []) if isinstance(k, str) and k.strip()]
     kws = [k for k in kws if k]
-    for k in (tpl_snap.get("keywords") or []):
+    tpl_kws = [k for k in (tpl_snap.get("keywords") or []) if isinstance(k, str) and k.strip()]
+    for k in tpl_kws:
         if len(kws) >= 3:
             break
-        if isinstance(k, str) and k.strip():
-            kws.append(_gc(k, LIMITS["snap_keyword"]))
-    snap["keywords"] = kws[:3]
+        kws.append(_gc(k, LIMITS["snap_keyword"]))
+    cleaned_kws: List[str] = []
+    for i, k in enumerate(kws[:3]):
+        if _has_banned_conditional(k):
+            k = _gc(tpl_kws[i] if i < len(tpl_kws) else "", LIMITS["snap_keyword"])
+            if _has_banned_conditional(k):
+                k = k.replace(_BANNED_CONDITIONAL, "").strip()
+        cleaned_kws.append(k)
+    snap["keywords"] = cleaned_kws
     final_monthly = {int(m["month"]): m.get("tag") for m in out["monthly"]}
 
     def _valid_month(v: Any, want: str) -> Optional[int]:
@@ -2434,16 +2463,25 @@ def normalize_result(ai: Optional[Dict[str, Any]], tpl: Dict[str, Any], chart: D
         alt = next((m for m in final_monthly if final_monthly.get(m) == "warn" and m != best_m), None)
         warn_m = alt or next(m for m in range(1, 13) if m != best_m)
     snap["best_month"], snap["warn_month"] = int(best_m), int(warn_m)
-    snap["best_reason"] = _gc_short(ai_snap.get("best_reason"), tpl_snap.get("best_reason", ""), LIMITS["snap_reason"])
-    snap["warn_reason"] = _gc_short(ai_snap.get("warn_reason"), tpl_snap.get("warn_reason", ""), LIMITS["snap_reason"])
+    snap["best_reason"] = _drop_conditional(_gc_short(ai_snap.get("best_reason"), tpl_snap.get("best_reason", ""), LIMITS["snap_reason"]),
+                                            tpl_snap.get("best_reason", ""), LIMITS["snap_reason"])
+    snap["warn_reason"] = _drop_conditional(_gc_short(ai_snap.get("warn_reason"), tpl_snap.get("warn_reason", ""), LIMITS["snap_reason"]),
+                                            tpl_snap.get("warn_reason", ""), LIMITS["snap_reason"])
     ai_checks = ai_snap.get("checks") if isinstance(ai_snap.get("checks"), list) else []
     tpl_checks = tpl_snap.get("checks") if isinstance(tpl_snap.get("checks"), list) else []
     checks: List[Dict[str, str]] = []
     for i in range(3):
         ac = ai_checks[i] if i < len(ai_checks) and isinstance(ai_checks[i], dict) else {}
         tc = tpl_checks[i] if i < len(tpl_checks) and isinstance(tpl_checks[i], dict) else {}
-        checks.append({"title": _heading(ac.get("title"), LIMITS["snap_check_title"], tc.get("title", "")),
-                       "text": _gc_short(ac.get("text"), tc.get("text", ""), LIMITS["snap_check_text"])})
+        c_title = _heading(ac.get("title"), LIMITS["snap_check_title"], tc.get("title", ""))
+        c_text = _gc_short(ac.get("text"), tc.get("text", ""), LIMITS["snap_check_text"])
+        if _has_banned_conditional(c_title):
+            c_title = _heading(tc.get("title"), LIMITS["snap_check_title"], "")
+        if _has_banned_conditional(c_text):
+            c_text = _gc_short(tc.get("text", ""), "", LIMITS["snap_check_text"])
+            if _has_banned_conditional(c_text):
+                c_text = c_text.replace(_BANNED_CONDITIONAL, "").strip()
+        checks.append({"title": c_title, "text": c_text})
     snap["checks"] = checks
     out["snapshot"] = snap
     return _apply_glossary_all(out)
@@ -2455,6 +2493,7 @@ _AI_BAN_PHRASES = (
     "주목할 만하다", "할 때입니다", "핵심은 ", "유일한 해법", "무난한 흐름", "그나마 위안",
     "서두르지 말고", "차근차근", "마음의 여유", "균형을 맞추는", "—", "–", "**",
     "유일한", "비결입니다", "상책입니다", "도움이 됩니다", "것이 좋습니다", "것도 좋은 방법", "핵심 과제",
+    "조건부",
     "자살", "자해", "목숨", "죽음", "파산", "자멸",
 )
 _AI_BAD_END_RE = re.compile(r"(해야 합니다|가 필요합니다|이 필요합니다|을 설명합니다|가 판을 잡습니다|기회를 만듭니다)\.$")
