@@ -2117,7 +2117,9 @@ def generate_chapters(order: Dict[str, Any], chart: Dict[str, Any], duo_chart: O
         best_ai = None
         best_v = 10 ** 9
         retried = False
-        for attempt in range(3):
+        # 톤 재검수 최대 횟수 — duo(2인 48쪽)는 호출 한 번이 길어 최악 시간이 100초를 넘으므로 2회로 제한한다.
+        max_attempts = 2 if (duo or order.get("pkg") == "duo") else 3
+        for attempt in range(max_attempts):
             try:
                 cand = call_gemini(sysp, usrp, schema, api_key=key, model=mdl, timeout=timeout)
             except Exception:
